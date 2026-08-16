@@ -4,6 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════
 import { PROGRAMS } from "../data/defaults.js";
 import { BASE_CURRENCY, detectTaxCurrency } from "./currency.js";
+import { getSerpApiUsage } from "./serpapiQuota.js";
 
 // CPP = ((Cash Fare − Taxes and Fees) / Points) × 100
 export function computeCPP(cashFare, taxesUsd, points) {
@@ -287,7 +288,7 @@ export function cashRowsFromDatasets(cashByKey, origin, destination) {
   }).sort((left, right) => left.price - right.price || String(left.searchDate).localeCompare(String(right.searchDate)));
 }
 
-async function searchAwardsLiveBundle({ proxyBase, origin, destination, date, programIds, flex = 0, includeCash = true }) {
+async function searchAwardsLiveBundle({ proxyBase, origin, destination, date, programIds, flex = 0, includeCash = true, cabins = ["economy", "premium", "business", "first"] }) {
   const base = (proxyBase || "").replace(/\/$/, "");
   const sources = PROGRAMS.filter((p) => programIds.includes(p.id)).map((p) => p.source).join(",");
   const startDate = flex > 0 ? addDays(date, -flex) : date;
@@ -297,23 +298,28 @@ async function searchAwardsLiveBundle({ proxyBase, origin, destination, date, pr
   const avail = (search.data || []).filter((a) => PROGRAMS.some((p) => p.source === a.Source && programIds.includes(p.id)));
 
   const CASH_FETCH_CAP = 12;
+  const selectedCabins = new Set((cabins || []).filter((cabin) => VALID_CABINS.has(cabin)));
   const pairs = new Set();
-  if (includeCash) {
+  if (includeCash && selectedCabins.size) {
     for (const a of avail) {
-      if (a.YAvailable) pairs.add(`economy|${a.Date}`);
-      if (a.WAvailable) pairs.add(`premium|${a.Date}`);
-      if (a.JAvailable) pairs.add(`business|${a.Date}`);
-      if (a.FAvailable) pairs.add(`first|${a.Date}`);
+      if (a.YAvailable && selectedCabins.has("economy")) pairs.add(`economy|${a.Date}`);
+      if (a.WAvailable && selectedCabins.has("premium")) pairs.add(`premium|${a.Date}`);
+      if (a.JAvailable && selectedCabins.has("business")) pairs.add(`business|${a.Date}`);
+      if (a.FAvailable && selectedCabins.has("first")) pairs.add(`first|${a.Date}`);
     }
   }
   const pairList = [...pairs];
   const cashByKey = {};
-  await Promise.all(pairList.slice(0, CASH_FETCH_CAP).map(async (key) => {
+  let quota = { available: false };
+  if (pairList.length) quota = await getSerpApiUsage(base);
+  const quotaCap = quota?.available && Number.isFinite(quota.totalSearchesLeft) ? Math.max(0, quota.totalSearchesLeft) : CASH_FETCH_CAP;
+  const fetchLimit = Math.min(CASH_FETCH_CAP, quotaCap, pairList.length);
+  await Promise.all(pairList.slice(0, fetchLimit).map(async (key) => {
     const [cabin, d] = key.split("|");
     cashByKey[key] = await getCashFareDataset(base, origin, destination, d, cabin);
   }));
-  for (const key of pairList.slice(CASH_FETCH_CAP)) {
-    cashByKey[key] = { source: "unavailable", currency: BASE_CURRENCY, benchmarkPrice: null, benchmarkMethod: "cash-fetch-cap", scope: "route-date-cabin", flights: [] };
+  for (const key of pairList.slice(fetchLimit)) {
+    cashByKey[key] = { source: "unavailable", currency: BASE_CURRENCY, benchmarkPrice: null, benchmarkMethod: quota?.available && quotaCap < pairList.length ? "serpapi-quota-cap" : "cash-fetch-cap", scope: "route-date-cabin", flights: [] };
   }
 
   const detailTargets = avail.slice(0, 15);

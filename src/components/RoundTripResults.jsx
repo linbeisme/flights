@@ -201,7 +201,7 @@ export default function RoundTripResults({ data, loading, error, searched, searc
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-magenta">Round-trip comparison</p>
             <h2 className="font-data text-lg font-bold">{data.route.origin} ⇄ {data.route.destination}</h2>
-            <p className="text-xs text-ink-soft">Exact dates {data.route.date} to {data.route.returnDate}{data.route.flex ? ` · whole-trip shift ±${data.route.flex} days` : ""} · cash benchmark cabin: {data.route.cashCabin || "economy"}</p>
+            <p className="text-xs text-ink-soft">Exact dates {data.route.date} to {data.route.returnDate}{data.route.flex ? ` · whole-trip shift ±${data.route.flex} days` : ""} · cash benchmark cabins: {(data.cashCabins || [data.route.cashCabin || "economy"]).join(", ")}</p>
           </div>
           {searchedAt && <span className="font-data text-[10px] text-ink-soft">Fetched {new Date(searchedAt).toLocaleString()}</span>}
         </div>

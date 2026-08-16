@@ -46,7 +46,11 @@ assert.equal(buildCppLibrary(document).map.aeroplan.cpp, 1.6);
   const originalFetch = globalThis.fetch;
   let calledUrl = null;
   globalThis.fetch = async (url) => {
-    calledUrl = new URL(url);
+    const parsed = new URL(url);
+    if (parsed.pathname.includes("/account")) {
+      return new Response(JSON.stringify({ searches_per_month: 250, this_month_usage: 100, plan_searches_left: 150, total_searches_left: 150 }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    calledUrl = parsed;
     return new Response(JSON.stringify({
       booking_options: [{
         together: {
@@ -78,7 +82,10 @@ assert.equal(buildCppLibrary(document).map.aeroplan.cpp, 1.6);
 
 {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname.includes("/account")) return new Response(JSON.stringify({ searches_per_month: 250, this_month_usage: 100, plan_searches_left: 150, total_searches_left: 150 }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({
     search_metadata: { google_flights_url: "https://www.google.com/travel/flights/example" },
     best_flights: [{
       price: 742,
@@ -91,6 +98,7 @@ assert.equal(buildCppLibrary(document).map.aeroplan.cpp, 1.6);
       layovers: [{ id: "NRT", duration: 125 }],
     }],
   }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
   try {
     const response = await cashFareHandler({
       request: new Request("https://app.test/api/cashfare?origin=LAX&destination=TPE&date=2027-03-10&cabin=economy&list=1"),

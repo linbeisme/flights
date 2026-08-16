@@ -80,7 +80,10 @@ assert.match(cppPanel, /Valuation date/);
 assert.match(cppPanel, /Open source valuation page/);
 
 const originalFetch = globalThis.fetch;
-globalThis.fetch = async () => new Response(JSON.stringify({
+globalThis.fetch = async (url) => {
+  const parsed = new URL(url);
+  if (parsed.pathname.includes("/account")) return new Response(JSON.stringify({ searches_per_month: 250, this_month_usage: 100, plan_searches_left: 150, total_searches_left: 150 }), { status: 200, headers: { "Content-Type": "application/json" } });
+  return new Response(JSON.stringify({
   best_flights: [{
     price: 500,
     total_duration: 120,
@@ -94,6 +97,7 @@ globalThis.fetch = async () => new Response(JSON.stringify({
     layovers: [],
   }],
 }), { status: 200, headers: { "Content-Type": "application/json" } });
+};
 try {
   const response = await cashFareWorker({
     request: new Request("https://app.test/api/cashfare?origin=LAX&destination=JFK&date=2026-10-10&cabin=economy&list=1"),

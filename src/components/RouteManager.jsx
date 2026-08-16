@@ -78,11 +78,9 @@ function RouteStrip({ route, selected, atLimit, onToggle, onRouteChange, onRever
             <label className="text-[11px] uppercase tracking-wider text-ink-soft" htmlFor={`return-${route.id}`}>Return</label>
             <input id={`return-${route.id}`} type="date" value={route.returnDate || ""} min={route.date || undefined} onChange={(event) => onRouteChange({ returnDate: event.target.value })} className="min-w-0 rounded border border-line bg-card px-2 py-0.5 font-data text-xs" />
             <span className="text-[9px] font-semibold uppercase tracking-wider text-ink-soft">shift together</span>
-            <label className="text-[11px] uppercase tracking-wider text-ink-soft" htmlFor={`cash-cabin-${route.id}`}>Cash cabin</label>
-            <select id={`cash-cabin-${route.id}`} value={route.cashCabin || "economy"} onChange={(event) => onRouteChange({ cashCabin: event.target.value })} className="min-w-0 rounded border border-line bg-card px-2 py-0.5 font-data text-xs">
-              {CABINS.map((cabin) => <option key={cabin.id} value={cabin.id}>{cabin.label}</option>)}
-            </select>
-            <span className="text-[9px] font-semibold uppercase tracking-wider text-magenta">1 cabin only</span>
+            <span className="text-[11px] uppercase tracking-wider text-ink-soft">Cash cabins</span>
+            <span className="min-w-0 rounded border border-line bg-card px-2 py-0.5 text-[10px] text-ink-soft">Uses selected reward-cabin filters</span>
+            <span className="text-[9px] font-semibold uppercase tracking-wider text-magenta">quota optimized</span>
           </>
         )}
       </div>
@@ -174,10 +172,7 @@ export default function RouteManager({ routes, selectedIds, onToggleSelect, onUp
           <select id="new-route-flex" value={newFlex} onChange={(event) => setNewFlex(Number(event.target.value))} className="flex-1 rounded border border-line bg-card px-1.5 py-1 font-data text-xs">{flexOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
         </div>
         {newTripType === "roundtrip" && (
-          <div className="mt-1.5 flex items-center gap-2">
-            <label className="text-[11px] text-ink-soft" htmlFor="new-route-cash-cabin">Round-trip cash cabin</label>
-            <select id="new-route-cash-cabin" value={newCashCabin} onChange={(event) => setNewCashCabin(event.target.value)} className="flex-1 rounded border border-line bg-card px-1.5 py-1 font-data text-xs">{CABINS.map((cabin) => <option key={cabin.id} value={cabin.id}>{cabin.label}</option>)}</select>
-          </div>
+          <p className="mt-1.5 rounded border border-line bg-card px-2 py-1 text-[10px] text-ink-soft">Round-trip cash pricing follows the reward-cabin filters selected for the search. Only cabins with award space in both directions are sent to SerpApi.</p>
         )}
         <div className="mt-2 rounded border border-line bg-card p-2">
           <div className="flex flex-wrap gap-x-3 gap-y-1">
@@ -186,7 +181,7 @@ export default function RouteManager({ routes, selectedIds, onToggleSelect, onUp
             <label className="ml-auto flex items-center gap-1 text-[11px]">Radius<select value={newNearbyRadius} onChange={(event) => setNewNearbyRadius(Number(event.target.value))} className="rounded border border-line bg-paper px-1 py-0.5 font-data text-[11px]"><option value={25}>25 mi</option><option value={50}>50 mi</option><option value={100}>100 mi</option></select></label>
           </div>
         </div>
-        {newTripType === "roundtrip" && <p className="mt-1.5 rounded border border-magenta/40 bg-magenta/5 px-2 py-1 text-[10px] text-ink-soft">Whole-trip flexibility shifts both dates by the same number of days. Maximum ±3 days. Cash pricing uses one cabin at a time.</p>}
+        {newTripType === "roundtrip" && <p className="mt-1.5 rounded border border-magenta/40 bg-magenta/5 px-2 py-1 text-[10px] text-ink-soft">Whole-trip flexibility shifts both dates by the same number of days. Maximum ±3 days. Cash pricing follows selected reward cabins and skips cabin/date pairs without award availability.</p>}
         {error && <p className="mt-1.5 text-[11px] text-magenta">{error}</p>}
         <button type="submit" className="mt-2 w-full rounded bg-ink px-2 py-1.5 text-xs font-semibold text-paper hover:bg-magenta-deep hover:text-white">Save route</button>
       </form>

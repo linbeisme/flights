@@ -1,0 +1,25 @@
+async function fetchJson(url, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getSerpApiUsage(proxyBase = "") {
+  const base = (proxyBase || "").replace(/\/$/, "");
+  try {
+    return await fetchJson(`${base}/api/serpapi-usage`);
+  } catch (error) {
+    return { available: false, reason: error.message || "SerpApi usage unavailable" };
+  }
+}
+
+export function quotaLabel(usage) {
+  if (!usage?.available || !Number.isFinite(usage.thisMonthUsage) || !Number.isFinite(usage.searchesPerMonth)) return "SerpApi usage unavailable";
+  return `SerpApi ${usage.thisMonthUsage} / ${usage.searchesPerMonth} · ${usage.totalSearchesLeft} left`;
+}

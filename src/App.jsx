@@ -17,6 +17,7 @@ import { searchAwardsWithCash, applyFilters, DEFAULT_UI_FILTERS } from "./api/fl
 import { currenciesNeedingFx } from "./api/currency.js";
 import { dedupeExpandedResults, expandSelectedRoutes } from "./api/nearbyAirports.js";
 import { buildRoundTripCombinations, roundTripDatePairs, searchRoundTripAwardScenario, searchRoundTripCashFares } from "./api/roundTrip.js";
+import { getSerpApiUsage, quotaLabel } from "./api/serpapiQuota.js";
 
 // ── Persistent state (LocalStorage) ─────────────────────────────────
 const LS_ROUTES = "pointsboard.routes.v1";
@@ -90,11 +91,28 @@ export default function App() {
   const [fxRates, setFxRates] = useState(() => loadJSON(LS_FX, {}));
   const [cashAutoResults, setCashAutoResults] = useState(null);
   const [roundTripData, setRoundTripData] = useState(null);
+  const [serpUsage, setSerpUsage] = useState({ available: false });
 
   useEffect(() => saveJSON(LS_ROUTES, routes), [routes]);
   useEffect(() => saveJSON(LS_SETTINGS, settings), [settings]);
   useEffect(() => saveJSON(LS_HISTORY, history), [history]);
   useEffect(() => saveJSON(LS_FX, fxRates), [fxRates]);
+  useEffect(() => {
+    let cancelled = false;
+    if (settings.dataMode !== "live") {
+      setSerpUsage({ available: false });
+      return () => { cancelled = true; };
+    }
+    getSerpApiUsage(settings.proxyBase).then((usage) => { if (!cancelled) setSerpUsage(usage); });
+    return () => { cancelled = true; };
+  }, [settings.proxyBase, settings.dataMode]);
+
+  async function refreshSerpUsage() {
+    if (settings.dataMode !== "live") return { available: false };
+    const usage = await getSerpApiUsage(settings.proxyBase);
+    setSerpUsage(usage);
+    return usage;
+  }
   useEffect(() => {
     let cancelled = false;
     loadCppLibrary()
@@ -164,29 +182,12 @@ export default function App() {
     if (roundTripRoute && activeTab === "sameFlight") setActiveTab("rewards");
   }, [roundTripRoute, activeTab]);
 
-  // Round-trip reward comparisons must use the same single cabin as the
-  // true round-trip cash benchmark. Returning to one-way restores the
-  // requested default: Economy only, with additional cabins opt-in.
+  // v11.4.6 keeps the user's reward-cabin selection intact for round trips.
+  // cashCabin remains on saved-route records only for backward compatibility
+  // and Cash Fares tab prefilling; reward CPP cash searches use filters.cabins.
   const priorRoundTripRef = useRef(false);
   useEffect(() => {
-    if (roundTripRoute) {
-      const cabin = roundTripRoute.cashCabin || "economy";
-      setFilters((current) =>
-        current.cabins.length === 1 && current.cabins[0] === cabin
-          ? current
-          : { ...current, cabins: [cabin] }
-      );
-      priorRoundTripRef.current = true;
-      return;
-    }
-    if (priorRoundTripRef.current) {
-      setFilters((current) =>
-        current.cabins.length === 1 && current.cabins[0] === "economy"
-          ? current
-          : { ...current, cabins: ["economy"] }
-      );
-      priorRoundTripRef.current = false;
-    }
+    priorRoundTripRef.current = Boolean(roundTripRoute);
   }, [roundTripRoute?.id, roundTripRoute?.cashCabin]);
 
   // Cash tab fields follow the first selected route. A reward search also
@@ -340,38 +341,54 @@ export default function App() {
     try {
       if (roundTripRoute) {
         if (!roundTripPairs.length) throw new Error("Return date must be after the departure date.");
-        const cashCabin = roundTripRoute.cashCabin || "economy";
+        const selectedCashCabins = [...filters.cabins];
         const awardTasks = expandedRoutes.flatMap((route) =>
           roundTripDatePairs(route.date, route.returnDate, route.flex || 0).map((pair) => ({ route, pair }))
         );
 
-        const [awardScenarios, cashPerRoute] = await Promise.all([
-          mapWithConcurrency(awardTasks, 2, async ({ route, pair }) => ({
-            route,
-            pair,
-            awards: await searchRoundTripAwardScenario({
-              proxyBase: settings.proxyBase,
-              origin: route.origin,
-              destination: route.destination,
-              outboundDate: pair.outboundDate,
-              returnDate: pair.returnDate,
-              programIds: filters.programs,
-            }),
-          })),
-          mapWithConcurrency(expandedRoutes, 1, (route) => searchRoundTripCashFares({
+        const awardScenarios = await mapWithConcurrency(awardTasks, 2, async ({ route, pair }) => ({
+          route,
+          pair,
+          awards: await searchRoundTripAwardScenario({
             proxyBase: settings.proxyBase,
             origin: route.origin,
             destination: route.destination,
-            departDate: route.date,
-            returnDate: route.returnDate,
-            flex: route.flex || 0,
-            cabin: cashCabin,
+            outboundDate: pair.outboundDate,
+            returnDate: pair.returnDate,
+            programIds: filters.programs,
+          }),
+        }));
+
+        const selectedSet = new Set(selectedCashCabins);
+        const cashTaskMap = new Map();
+        for (const scenario of awardScenarios) {
+          const outboundCabins = new Set((scenario.awards.outbound || []).map((row) => row.cabin).filter((cabin) => selectedSet.has(cabin)));
+          const returnCabins = new Set((scenario.awards.return || []).map((row) => row.cabin).filter((cabin) => selectedSet.has(cabin)));
+          for (const cabin of outboundCabins) {
+            if (!returnCabins.has(cabin)) continue;
+            const key = `${scenario.route.origin}|${scenario.route.destination}|${scenario.pair.key}|${cabin}`;
+            cashTaskMap.set(key, { route: scenario.route, pair: scenario.pair, cabin });
+          }
+        }
+
+        const cashTasks = [...cashTaskMap.values()];
+        const cashPerTask = await mapWithConcurrency(cashTasks, 1, ({ route, pair, cabin }) =>
+          searchRoundTripCashFares({
+            proxyBase: settings.proxyBase,
+            origin: route.origin,
+            destination: route.destination,
+            departDate: pair.outboundDate,
+            returnDate: pair.returnDate,
+            flex: 0,
+            cabin,
             adults: 1,
-          })),
-        ]);
+            datePairs: [pair],
+            maxProviderRequests: 3,
+          })
+        );
 
         const ts = Date.now();
-        const cashRows = cashPerRoute.flat();
+        const cashRows = cashPerTask.flat();
         const allAwardRows = [];
         const scenarios = awardScenarios.map((scenario) => {
           const outboundRows = assertLiveResults(scenario.awards.outbound || []).map((row) => ({ ...row, checkedAt: ts }));
@@ -380,10 +397,12 @@ export default function App() {
           return { route: scenario.route, pair: scenario.pair, outboundRows, returnRows };
         });
         const safeAwardRows = dedupeExpandedResults(allAwardRows);
+        const cashCabinsUsed = [...new Set(cashRows.map((row) => row.cabin))];
         const data = {
           route: roundTripRoute,
           scenarios,
           cashRows,
+          cashCabins: selectedCashCabins,
           programIdsSearched: [...filters.programs],
           searchedAt: ts,
         };
@@ -395,8 +414,7 @@ export default function App() {
           tripType: "roundtrip",
           rows: cashRows,
           searchedAt: ts,
-          cabins: [cashCabin],
-          cabin: cashCabin,
+          cabins: selectedCashCabins,
           routeCount: 1,
           origin: roundTripRoute.origin,
           destination: roundTripRoute.destination,
@@ -404,11 +422,12 @@ export default function App() {
           returnDate: roundTripRoute.returnDate,
           flex: roundTripRoute.flex || 0,
         });
-        const label = `${roundTripRoute.origin}⇄${roundTripRoute.destination} ${roundTripRoute.date}–${roundTripRoute.returnDate}${roundTripRoute.flex ? ` shift ±${roundTripRoute.flex}d` : ""} · ${cashCabin}${pax > 1 ? ` · ${pax} pax` : ""}`;
+        const cabinLabel = cashCabinsUsed.length ? cashCabinsUsed.join("+") : selectedCashCabins.join("+");
+        const label = `${roundTripRoute.origin}⇄${roundTripRoute.destination} ${roundTripRoute.date}–${roundTripRoute.returnDate}${roundTripRoute.flex ? ` shift ±${roundTripRoute.flex}d` : ""} · ${cabinLabel}${pax > 1 ? ` · ${pax} pax` : ""}`;
         setHistory((historyRows) => [
           {
             id: `h-${ts}`,
-            schemaVersion: 4,
+            schemaVersion: 5,
             tripType: "roundtrip",
             dataMode: "live",
             label,
@@ -424,7 +443,7 @@ export default function App() {
       }
 
       setRoundTripData(null);
-      const perRoute = await mapWithConcurrency(expandedRoutes, 4, (r) =>
+      const perRoute = await mapWithConcurrency(expandedRoutes, 1, (r) =>
         searchAwardsWithCash({
           proxyBase: settings.proxyBase,
           origin: r.origin,
@@ -432,6 +451,7 @@ export default function App() {
           date: r.date,
           programIds: filters.programs,
           flex: r.flex || 0,
+          cabins: filters.cabins,
         })
       );
       const ts = Date.now();
@@ -475,6 +495,7 @@ export default function App() {
       setSearchedAt(null);
       setError(e.message || "Unknown error");
     } finally {
+      await refreshSerpUsage();
       setLoading(false);
     }
   }
@@ -519,8 +540,7 @@ export default function App() {
         tripType: "roundtrip",
         rows: savedRoundTrip.cashRows,
         searchedAt: entry.ts,
-        cabins: [route.cashCabin || "economy"],
-        cabin: route.cashCabin || "economy",
+        cabins: savedRoundTrip.cashCabins?.length ? savedRoundTrip.cashCabins : [route.cashCabin || "economy"],
         routeCount: 1,
         origin: route.origin,
         destination: route.destination,
@@ -544,12 +564,17 @@ export default function App() {
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-3 px-4 py-3">
           <h1 className="flex items-baseline gap-2 font-data text-lg font-bold tracking-[0.2em]">
             <span>POINTS<span className="text-magenta">BOARD</span></span>
-            <span className="rounded border border-line bg-card px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-ink-soft">v11.4.5</span>
+            <span className="rounded border border-line bg-card px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-ink-soft">v11.4.6</span>
           </h1>
           <p className="hidden text-xs text-ink-soft sm:block">
             award space · taxes · cash fares · cents per point
           </p>
           <div className="ml-auto flex items-center gap-2">
+            {settings.dataMode === "live" && (
+              <button type="button" onClick={refreshSerpUsage} title={serpUsage.planRenewalDate ? `Renews ${serpUsage.planRenewalDate}` : "Refresh SerpApi usage"} className={`rounded-full border px-2 py-0.5 font-data text-[10px] font-semibold ${serpUsage.warning ? "border-warn bg-warn/10 text-warn" : "border-line bg-card text-ink-soft"}`}>
+                {quotaLabel(serpUsage)}
+              </button>
+            )}
             <span className={`rounded-full border px-2 py-0.5 font-data text-[10px] uppercase tracking-wider ${settings.dataMode === "live" ? "border-deal text-deal" : "border-warn text-warn"}`}>
               {settings.dataMode === "live" ? "live · seats.aero" : "demo · pre-built data"}
             </span>
@@ -584,6 +609,13 @@ export default function App() {
           </div>
         </div>
 
+        {settings.dataMode === "live" && serpUsage.warning && (
+          <div className="border-t border-warn bg-warn/10">
+            <p className="mx-auto max-w-[1440px] px-4 py-2 text-[11px] font-semibold text-warn">
+              SerpApi quota warning: {serpUsage.thisMonthUsage} of {serpUsage.searchesPerMonth} searches used this cycle; {serpUsage.totalSearchesLeft} remaining{serpUsage.planRenewalDate ? ` until ${serpUsage.planRenewalDate}` : ""}. Cash-fare searches are quota-guarded and stop before the reported balance is exhausted.
+            </p>
+          </div>
+        )}
         {showDataNote && (
           <div className="border-t border-line bg-deal-soft">
             <p className="mx-auto max-w-[1440px] px-4 py-2 text-[11px] text-ink">
@@ -693,7 +725,7 @@ export default function App() {
                     <span className="ml-1.5 text-xs text-ink-soft">
                       {r.date}{r.tripType === "roundtrip" && r.returnDate ? ` to ${r.returnDate}` : ""}
                       {(r.flex || 0) > 0 && <span className="text-magenta"> {r.tripType === "roundtrip" ? "shift " : ""}±{r.flex}d</span>}
-                      {r.tripType === "roundtrip" && <span className="ml-1 rounded border border-magenta px-1 py-0.5 text-[9px] font-bold uppercase text-magenta">{r.cashCabin || "economy"} cash cabin</span>}
+                      {r.tripType === "roundtrip" && <span className="ml-1 rounded border border-magenta px-1 py-0.5 text-[9px] font-bold uppercase text-magenta">selected reward cabins → cash CPP</span>}
                     </span>
                   </span>
                 ))
@@ -711,7 +743,7 @@ export default function App() {
             )}
             {roundTripRoute && (
               <div className="w-full rounded border border-magenta bg-magenta/5 px-2 py-1 text-[11px] text-ink">
-                Round-trip mode will evaluate {routeExpansion.routes.length * roundTripPairs.length} route/date-pair scenario{routeExpansion.routes.length * roundTripPairs.length === 1 ? "" : "s"}. Dates shift together, cash flexibility is capped at ±3 days, and only the selected {roundTripRoute.cashCabin || "economy"} cabin is priced.
+                Round-trip mode will evaluate {routeExpansion.routes.length * roundTripPairs.length} route/date-pair scenario{routeExpansion.routes.length * roundTripPairs.length === 1 ? "" : "s"}. Dates shift together, cash flexibility is capped at ±3 days, and cash pricing is requested only for selected reward cabins that have award space in both directions.
               </div>
             )}
 
@@ -831,7 +863,7 @@ export default function App() {
       </main>
 
       <footer className="mx-auto max-w-[1440px] px-4 pb-6 text-[11px] text-ink-soft">
-        Award data © seats.aero. Live mode never creates a synthetic cash fare. CPP uses an exact cash itinerary when flight numbers match; otherwise it is labeled as a probable schedule match, same-airline benchmark, or route/cabin benchmark. When no live fare is available, cash fare, CPP, and cash-based savings remain unavailable. CPP = ((cash fare − taxes and fees) ÷ points) × 100. <span className="font-data font-semibold text-magenta">build v11.4.5 · Google Flights links + duration placement + max tax filter + TPG CPP publishing workflow</span>
+        Award data © seats.aero. Live mode never creates a synthetic cash fare. CPP uses an exact cash itinerary when flight numbers match; otherwise it is labeled as a probable schedule match, same-airline benchmark, or route/cabin benchmark. When no live fare is available, cash fare, CPP, and cash-based savings remain unavailable. CPP = ((cash fare − taxes and fees) ÷ points) × 100. <span className="font-data font-semibold text-magenta">build v11.4.6 · SerpApi quota guard + usage warning + selected-cabin cash CPP + reduced round-trip request consumption</span>
       </footer>
     </div>
   );

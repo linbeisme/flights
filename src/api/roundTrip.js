@@ -73,10 +73,10 @@ async function fetchJson(url, timeoutMs = 90000) {
   }
 }
 
-export async function searchRoundTripCashFares({ proxyBase = "", origin, destination, departDate, returnDate, flex = 0, cabin = "economy", adults = 1 }) {
+export async function searchRoundTripCashFares({ proxyBase = "", origin, destination, departDate, returnDate, flex = 0, cabin = "economy", adults = 1, datePairs = null, maxProviderRequests = 3 }) {
   if (!VALID_CABINS.has(cabin)) throw new Error("Round-trip cash fare requires one valid cabin.");
   const base = (proxyBase || "").replace(/\/$/, "");
-  const pairs = roundTripDatePairs(departDate, returnDate, flex);
+  const pairs = Array.isArray(datePairs) && datePairs.length ? datePairs : roundTripDatePairs(departDate, returnDate, flex);
   const output = [];
   let index = 0;
   const workers = Array.from({ length: Math.min(2, pairs.length) }, async () => {
@@ -92,6 +92,7 @@ export async function searchRoundTripCashFares({ proxyBase = "", origin, destina
           cabin,
           adults: String(Math.max(1, Math.min(9, Number(adults) || 1))),
           list: "1",
+          maxProviderRequests: String(Math.max(2, Math.min(3, Number(maxProviderRequests) || 3))),
         });
         const data = await fetchJson(`${base}/api/cashfare?${params}`, 90000);
         if (data.source !== "serpapi") continue;

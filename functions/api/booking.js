@@ -1,4 +1,5 @@
 import { isOriginAllowed, jsonResponse, preflightResponse } from "./_shared.js";
+import { getSerpApiUsage, quotaAllows } from "./serpapiUsage.js";
 
 function normalizeBookingOptions(data) {
   const output = [];
@@ -50,6 +51,18 @@ export async function onRequest({ request, env }) {
   }
 
   try {
+    if (env.SERPAPI_QUOTA_GUARD !== "off") {
+      let usage;
+      try {
+        usage = await getSerpApiUsage(env.SERPAPI_KEY);
+      } catch (quotaError) {
+        return jsonResponse({ source: "unavailable", bookingOptions: [], reason: `SerpApi quota guard could not verify remaining searches: ${quotaError.message}` }, 200, request, env);
+      }
+      if (!quotaAllows(usage, 1)) {
+        return jsonResponse({ source: "unavailable", bookingOptions: [], reason: `SerpApi quota guard blocked booking lookup; ${usage.totalSearchesLeft ?? 0} searches remain.`, quota: usage }, 200, request, env);
+      }
+    }
+
     const params = new URLSearchParams({
       engine: "google_flights",
       booking_token: bookingToken,

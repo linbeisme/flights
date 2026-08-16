@@ -7,10 +7,12 @@ import {
   jsonResponse,
   preflightResponse,
 } from "./_shared.js";
+import { getSerpApiUsage, quotaAllows } from "./serpapiUsage.js";
 
 const SERP_CLASS = { economy: 1, premium: 2, business: 3, first: 4 };
 const VALID_CABINS = new Set(Object.keys(SERP_CLASS));
-const ROUND_TRIP_OUTBOUND_CAP = 4;
+const ROUND_TRIP_OUTBOUND_CAP = 2;
+const MAX_ROUND_TRIP_PROVIDER_REQUESTS = 1 + ROUND_TRIP_OUTBOUND_CAP;
 
 function normalizeFlightNumber(value) {
   const compact = String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -102,7 +104,7 @@ async function fetchOneWay(key, origin, destination, date, cabin, adults) {
   });
 }
 
-async function fetchRoundTrip(key, origin, destination, outboundDate, returnDate, cabin, adults) {
+async function fetchRoundTrip(key, origin, destination, outboundDate, returnDate, cabin, adults, providerBudget = MAX_ROUND_TRIP_PROVIDER_REQUESTS) {
   const common = {
     departure_id: origin,
     arrival_id: destination,
@@ -119,7 +121,7 @@ async function fetchRoundTrip(key, origin, destination, outboundDate, returnDate
     if (!choice?.departure_token || seenTokens.has(choice.departure_token)) continue;
     seenTokens.add(choice.departure_token);
     outboundChoices.push(choice);
-    if (outboundChoices.length >= ROUND_TRIP_OUTBOUND_CAP) break;
+    if (outboundChoices.length >= Math.min(ROUND_TRIP_OUTBOUND_CAP, Math.max(0, providerBudget - 1))) break;
   }
 
   const followUps = await Promise.all(outboundChoices.map(async (outboundChoice) => {
@@ -222,6 +224,7 @@ export async function onRequest({ request, env }) {
   const tripType = url.searchParams.get("tripType") === "roundtrip" ? "roundtrip" : "oneway";
   const adults = Math.max(1, Math.min(9, Number(url.searchParams.get("adults")) || 1));
   const wantList = url.searchParams.get("list") === "1";
+  const requestedProviderBudget = Math.max(1, Math.min(MAX_ROUND_TRIP_PROVIDER_REQUESTS, Number(url.searchParams.get("maxProviderRequests")) || MAX_ROUND_TRIP_PROVIDER_REQUESTS));
 
   if (!/^[A-Z]{3}$/.test(origin) || !/^[A-Z]{3}$/.test(destination) || origin === destination) {
     return jsonResponse(
@@ -255,10 +258,30 @@ export async function onRequest({ request, env }) {
   }
 
   try {
+    let usage = null;
+    try {
+      usage = await getSerpApiUsage(env.SERPAPI_KEY);
+    } catch (quotaError) {
+      if (env.SERPAPI_QUOTA_GUARD !== "off") {
+        return jsonResponse(unavailablePayload(wantList, `SerpApi quota guard could not verify remaining searches: ${quotaError.message}`, tripType), 200, request, env);
+      }
+    }
+
+    const minimumRequired = tripType === "roundtrip" ? 2 : 1;
+    if (usage && !quotaAllows(usage, minimumRequired)) {
+      const left = Number.isFinite(usage.totalSearchesLeft) ? usage.totalSearchesLeft : 0;
+      return jsonResponse({
+        ...unavailablePayload(wantList, `SerpApi quota guard blocked this ${tripType} fare lookup; ${left} search${left === 1 ? "" : "es"} remain.`, tripType),
+        quota: usage,
+      }, 200, request, env);
+    }
+
     let flights;
     let providerRequests = 1;
     if (tripType === "roundtrip") {
-      const result = await fetchRoundTrip(env.SERPAPI_KEY, origin, destination, date, returnDate, cabin, adults);
+      const remaining = usage && Number.isFinite(usage.totalSearchesLeft) ? usage.totalSearchesLeft : requestedProviderBudget;
+      const providerBudget = Math.min(requestedProviderBudget, remaining);
+      const result = await fetchRoundTrip(env.SERPAPI_KEY, origin, destination, date, returnDate, cabin, adults, providerBudget);
       flights = result.flights;
       providerRequests = result.providerRequests;
     } else {
@@ -286,11 +309,12 @@ export async function onRequest({ request, env }) {
         tripType,
         providerRequests,
         flights,
+        quotaBefore: usage,
       }, 200, request, env);
     }
 
     return jsonResponse(
-      { price: benchmarkPrice, currency: "USD", source: "serpapi", tripType, providerRequests },
+      { price: benchmarkPrice, currency: "USD", source: "serpapi", tripType, providerRequests, quotaBefore: usage },
       200,
       request,
       env

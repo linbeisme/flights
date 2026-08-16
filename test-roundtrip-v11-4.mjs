@@ -104,6 +104,9 @@ await test("Worker uses true SerpApi round-trip flow with departure-token return
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
+    if (parsed.pathname.includes("/account")) {
+      return new Response(JSON.stringify({ searches_per_month: 250, this_month_usage: 100, plan_searches_left: 150, total_searches_left: 150, plan_renewal_date: "2026-09-14" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     calls.push(parsed);
     if (!parsed.searchParams.has("departure_token")) {
       return new Response(JSON.stringify({ best_flights: [{
@@ -148,7 +151,11 @@ await test("one-way Worker request remains type=2", async () => {
   const calls = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
-    calls.push(new URL(url));
+    const parsed = new URL(url);
+    if (parsed.pathname.includes("/account")) {
+      return new Response(JSON.stringify({ searches_per_month: 250, this_month_usage: 100, plan_searches_left: 150, total_searches_left: 150, plan_renewal_date: "2026-09-14" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    calls.push(parsed);
     return new Response(JSON.stringify({ best_flights: [{
       price: 900,
       total_duration: 300,
