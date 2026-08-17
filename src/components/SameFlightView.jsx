@@ -59,9 +59,9 @@ function ProgramRow({ row, pax, best }) {
         <p className="text-[10px] font-light text-ink-soft">(<OperatingCarrierLine carriers={row.carriers} />)</p>
         <RedemptionActions row={row} pax={pax} compact />
       </div>
-      <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Redeem</span><strong className="font-data">{Number(row.points || 0).toLocaleString("en-US")} pts</strong><span className="block">+ <Taxes row={row} /></span></div>
+      <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Redeem</span><strong className="font-data text-base font-extrabold">{Number(row.points || 0).toLocaleString("en-US")} pts</strong><span className="block">+ <Taxes row={row} /></span></div>
       <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Cash fare</span><strong className="font-data">{row.cash == null ? "Unavailable" : formatMoney(row.cash, row.cashCurrency || BASE_CURRENCY)}</strong><span className="block text-[9px] text-ink-soft">{fareBasis(row)}</span></div>
-      <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Realized CPP</span><strong className="font-data">{row.cpp == null ? "—" : `${row.cpp.toFixed(2)}¢`}</strong></div>
+      <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Realized CPP</span><strong className="font-data text-base font-extrabold">{row.cpp == null ? "—" : `${row.cpp.toFixed(2)}¢`}</strong></div>
       <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Economic cost</span><strong className="font-data text-deal">{row.economicCost == null ? "Pending FX/CPP" : formatMoney(row.economicCost, BASE_CURRENCY)}</strong></div>
       <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Seats</span><strong className="font-data">{row.seats == null ? "Unknown" : row.seats}</strong></div>
       <div className="text-xs"><span className="block text-[9px] uppercase tracking-wider text-ink-soft">Updated</span><strong className="font-data text-[10px]">{when(row.availabilityUpdatedAt)}</strong></div>
@@ -100,6 +100,7 @@ function FlightGroup({ group, pax }) {
             {row.layovers?.length ? ` · layover${row.layovers.length > 1 ? "s" : ""} ${row.layovers.map(formatDuration).join(", ")}` : ""}
           </p>
           <p className="mt-1 text-[10px] font-light text-ink-soft">(<OperatingCarrierLine carriers={row.carriers} />)</p>
+          {(row.aircraft || row.fareClasses) && <p className="mt-1 font-data text-[10px] text-ink-soft">{row.aircraft ? `Aircraft ${row.aircraft}` : ""}{row.aircraft && row.fareClasses ? " · " : ""}{row.fareClasses ? `Fare class ${row.fareClasses}` : ""}</p>}
         </div>
         <div className="flex flex-wrap justify-end gap-2">
           <div className="rounded border border-deal bg-deal-soft px-3 py-2 text-right">

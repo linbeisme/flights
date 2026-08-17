@@ -17,7 +17,7 @@ import { searchAwardsWithCash, applyFilters, DEFAULT_UI_FILTERS } from "./api/fl
 import { currenciesNeedingFx } from "./api/currency.js";
 import { dedupeExpandedResults, expandSelectedRoutes } from "./api/nearbyAirports.js";
 import { buildRoundTripCombinations, roundTripDatePairs, searchRoundTripAwardScenario, searchRoundTripCashFares } from "./api/roundTrip.js";
-import { getSerpApiUsage, quotaLabel } from "./api/serpapiQuota.js";
+import { getSerpApiUsage, quotaLabel, quotaPercent, quotaState } from "./api/serpapiQuota.js";
 
 // ── Persistent state (LocalStorage) ─────────────────────────────────
 const LS_ROUTES = "pointsboard.routes.v1";
@@ -182,7 +182,7 @@ export default function App() {
     if (roundTripRoute && activeTab === "sameFlight") setActiveTab("rewards");
   }, [roundTripRoute, activeTab]);
 
-  // v11.4.6 keeps the user's reward-cabin selection intact for round trips.
+  // v11.4.7 keeps the user's reward-cabin selection intact for round trips.
   // cashCabin remains on saved-route records only for backward compatibility
   // and Cash Fares tab prefilling; reward CPP cash searches use filters.cabins.
   const priorRoundTripRef = useRef(false);
@@ -371,7 +371,7 @@ export default function App() {
           }
         }
 
-        const cashTasks = [...cashTaskMap.values()];
+        const cashTasks = serpUsage.exhausted ? [] : [...cashTaskMap.values()];
         const cashPerTask = await mapWithConcurrency(cashTasks, 1, ({ route, pair, cabin }) =>
           searchRoundTripCashFares({
             proxyBase: settings.proxyBase,
@@ -564,17 +564,33 @@ export default function App() {
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-3 px-4 py-3">
           <h1 className="flex items-baseline gap-2 font-data text-lg font-bold tracking-[0.2em]">
             <span>POINTS<span className="text-magenta">BOARD</span></span>
-            <span className="rounded border border-line bg-card px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-ink-soft">v11.4.6</span>
+            <span className="rounded border border-line bg-card px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-ink-soft">v11.4.7</span>
           </h1>
           <p className="hidden text-xs text-ink-soft sm:block">
             award space · taxes · cash fares · cents per point
           </p>
           <div className="ml-auto flex items-center gap-2">
-            {settings.dataMode === "live" && (
-              <button type="button" onClick={refreshSerpUsage} title={serpUsage.planRenewalDate ? `Renews ${serpUsage.planRenewalDate}` : "Refresh SerpApi usage"} className={`rounded-full border px-2 py-0.5 font-data text-[10px] font-semibold ${serpUsage.warning ? "border-warn bg-warn/10 text-warn" : "border-line bg-card text-ink-soft"}`}>
-                {quotaLabel(serpUsage)}
-              </button>
-            )}
+            {settings.dataMode === "live" && (() => {
+              const state = quotaState(serpUsage);
+              const percent = quotaPercent(serpUsage);
+              const stateClass = {
+                healthy: "border-emerald-600 bg-emerald-100 text-emerald-900",
+                warning: "border-amber-500 bg-amber-100 text-amber-950",
+                critical: "border-red-400 bg-red-100 text-red-900",
+                exhausted: "border-red-900 bg-red-800 text-white",
+                unavailable: "border-line bg-card text-ink-soft",
+              }[state];
+              return (
+                <button
+                  type="button"
+                  onClick={refreshSerpUsage}
+                  title={serpUsage.planRenewalDate ? `Renews ${serpUsage.planRenewalDate}` : "Refresh SerpApi usage"}
+                  className={`rounded-full border-2 px-3.5 py-1.5 font-data text-[12px] font-bold shadow-sm ${stateClass}`}
+                >
+                  {quotaLabel(serpUsage)}{percent == null ? "" : ` · ${percent.toFixed(1)}% used`}
+                </button>
+              );
+            })()}
             <span className={`rounded-full border px-2 py-0.5 font-data text-[10px] uppercase tracking-wider ${settings.dataMode === "live" ? "border-deal text-deal" : "border-warn text-warn"}`}>
               {settings.dataMode === "live" ? "live · seats.aero" : "demo · pre-built data"}
             </span>
@@ -609,10 +625,17 @@ export default function App() {
           </div>
         </div>
 
-        {settings.dataMode === "live" && serpUsage.warning && (
-          <div className="border-t border-warn bg-warn/10">
-            <p className="mx-auto max-w-[1440px] px-4 py-2 text-[11px] font-semibold text-warn">
-              SerpApi quota warning: {serpUsage.thisMonthUsage} of {serpUsage.searchesPerMonth} searches used this cycle; {serpUsage.totalSearchesLeft} remaining{serpUsage.planRenewalDate ? ` until ${serpUsage.planRenewalDate}` : ""}. Cash-fare searches are quota-guarded and stop before the reported balance is exhausted.
+        {settings.dataMode === "live" && serpUsage.exhausted && (
+          <div className="border-t-2 border-red-950 bg-red-800">
+            <p className="mx-auto max-w-[1440px] px-4 py-2.5 text-sm font-bold text-white">
+              SerpApi monthly limit reached — Cash Fare search suspended until the following month{serpUsage.planRenewalDate ? ` (renews ${serpUsage.planRenewalDate})` : ""}. Award-space searches remain available.
+            </p>
+          </div>
+        )}
+        {settings.dataMode === "live" && serpUsage.warning && !serpUsage.exhausted && (
+          <div className={`border-t ${serpUsage.critical ? "border-red-400 bg-red-100" : "border-amber-500 bg-amber-100"}`}>
+            <p className={`mx-auto max-w-[1440px] px-4 py-2 text-[12px] font-semibold ${serpUsage.critical ? "text-red-900" : "text-amber-950"}`}>
+              SerpApi quota warning: {serpUsage.thisMonthUsage} of {serpUsage.searchesPerMonth} searches used this cycle; {serpUsage.totalSearchesLeft} remaining{serpUsage.planRenewalDate ? ` until ${serpUsage.planRenewalDate}` : ""}. Cash-fare searches remain quota-guarded.
             </p>
           </div>
         )}
@@ -708,7 +731,7 @@ export default function App() {
 
           <div hidden={activeTab !== "cash"}>
             <div className={activeTab === "cash" ? "rounded-b-md border border-deal bg-deal-soft/40 p-3" : ""}>
-              <CashFares proxyBase={settings.proxyBase} prefill={cashPrefill} autoResults={cashAutoResults} />
+              <CashFares proxyBase={settings.proxyBase} prefill={cashPrefill} autoResults={cashAutoResults} cashSearchSuspended={settings.dataMode === "live" && serpUsage.exhausted} renewalDate={serpUsage.planRenewalDate} />
             </div>
           </div>
 
@@ -863,7 +886,7 @@ export default function App() {
       </main>
 
       <footer className="mx-auto max-w-[1440px] px-4 pb-6 text-[11px] text-ink-soft">
-        Award data © seats.aero. Live mode never creates a synthetic cash fare. CPP uses an exact cash itinerary when flight numbers match; otherwise it is labeled as a probable schedule match, same-airline benchmark, or route/cabin benchmark. When no live fare is available, cash fare, CPP, and cash-based savings remain unavailable. CPP = ((cash fare − taxes and fees) ÷ points) × 100. <span className="font-data font-semibold text-magenta">build v11.4.6 · SerpApi quota guard + usage warning + selected-cabin cash CPP + reduced round-trip request consumption</span>
+        Award data © seats.aero. Live mode never creates a synthetic cash fare. CPP uses an exact cash itinerary when flight numbers match; otherwise it is labeled as a probable schedule match, same-airline benchmark, or route/cabin benchmark. When no live fare is available, cash fare, CPP, and cash-based savings remain unavailable. CPP = ((cash fare − taxes and fees) ÷ points) × 100. <span className="font-data font-semibold text-magenta">build v11.4.7 · quota status bands + 100% cash suspension + larger redemption/CPP + aircraft/fare class</span>
       </footer>
     </div>
   );

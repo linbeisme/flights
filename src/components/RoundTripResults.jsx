@@ -35,11 +35,12 @@ function Leg({ label, leg }) {
             </p>
           )}
           {leg.flightNumbers && <p className="font-data text-[10px] text-ink-soft">{leg.flightNumbers}</p>}
+          {(leg.aircraft || leg.fareClasses) && <p className="font-data text-[10px] text-ink-soft">{leg.aircraft ? `Aircraft ${leg.aircraft}` : ""}{leg.aircraft && leg.fareClasses ? " · " : ""}{leg.fareClasses ? `Fare class ${leg.fareClasses}` : ""}</p>}
         </div>
         <div className="text-right">
           <p className="font-data text-sm font-bold" style={{ color: program.color }}>{leg.programLabel || program.label}</p>
           <p className="text-[10px] font-semibold text-ink-soft"><span className="text-fresh" aria-hidden="true">✈</span> Operated by {operatingAirlines(leg.carriers)}</p>
-          <p className="font-data text-xs font-semibold">{Number(leg.points || 0).toLocaleString()} pts + {taxText(leg)}</p>
+          <p className="font-data text-base font-extrabold">{Number(leg.points || 0).toLocaleString()} pts <span className="text-xs font-semibold">+ {taxText(leg)}</span></p>
           <p className="text-[10px] text-ink-soft">{leg.seats == null ? "seat count not supplied" : `${leg.seats} seat${leg.seats === 1 ? "" : "s"}`}</p>
         </div>
       </div>

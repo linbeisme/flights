@@ -19,7 +19,22 @@ export async function getSerpApiUsage(proxyBase = "") {
   }
 }
 
+export function quotaPercent(usage) {
+  if (!usage?.available || !Number.isFinite(usage.thisMonthUsage) || !Number.isFinite(usage.searchesPerMonth) || usage.searchesPerMonth <= 0) return null;
+  return Math.max(0, (usage.thisMonthUsage / usage.searchesPerMonth) * 100);
+}
+
+export function quotaState(usage) {
+  const percent = quotaPercent(usage);
+  if (percent == null) return "unavailable";
+  if (percent >= 100) return "exhausted";
+  if (percent > 95) return "critical";
+  if (percent > 75) return "warning";
+  return "healthy";
+}
+
 export function quotaLabel(usage) {
   if (!usage?.available || !Number.isFinite(usage.thisMonthUsage) || !Number.isFinite(usage.searchesPerMonth)) return "SerpApi usage unavailable";
-  return `SerpApi ${usage.thisMonthUsage} / ${usage.searchesPerMonth} · ${usage.totalSearchesLeft} left`;
+  const left = Number.isFinite(usage.totalSearchesLeft) ? usage.totalSearchesLeft : Math.max(0, usage.searchesPerMonth - usage.thisMonthUsage);
+  return `SerpApi ${usage.thisMonthUsage} / ${usage.searchesPerMonth} · ${left} left`;
 }

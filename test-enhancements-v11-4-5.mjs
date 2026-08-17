@@ -47,4 +47,4 @@ assert.match(CPP_TPG_UPDATE_PROMPT, /latest points-and-miles valuations publishe
 assert.match(CPP_TPG_UPDATE_PROMPT, /partner-redemption-comparator\.cpp-library\.v2/);
 assert.match(CPP_TPG_UPDATE_PROMPT, /Return only the final valid JSON object/);
 
-console.log("✓ v11.4.6 Google Flights-only links, duration placement, max tax filter, larger round-trip metrics, TPG prompt/GitHub flow, and low-CPP highlighting passed");
+console.log("✓ v11.4.7 Google Flights-only links, duration placement, max tax filter, larger round-trip metrics, TPG prompt/GitHub flow, and low-CPP highlighting passed");

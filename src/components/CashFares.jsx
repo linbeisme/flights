@@ -197,7 +197,7 @@ function RoundTripCashRow({ f, proxyBase }) {
   );
 }
 
-export default function CashFares({ proxyBase, prefill, autoResults }) {
+export default function CashFares({ proxyBase, prefill, autoResults, cashSearchSuspended = false, renewalDate = null }) {
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
   const [date, setDate] = useState("");
@@ -336,6 +336,7 @@ export default function CashFares({ proxyBase, prefill, autoResults }) {
   const lookupCount = lookupDates.length * cabins.length;
 
   async function run() {
+    if (cashSearchSuspended) { setError(`Cash Fare search is suspended because the SerpApi monthly limit has been reached${renewalDate ? `; service renews ${renewalDate}` : " until the following month"}.`); return; }
     const o = normalizeAirportInput(origin);
     const d = normalizeAirportInput(destination);
     if (!o || !d) { setError("Enter or pick a 3-letter airport code for both cities (e.g. ONT)."); return; }
@@ -385,6 +386,11 @@ export default function CashFares({ proxyBase, prefill, autoResults }) {
 
   return (
     <section aria-label="Cash fares">
+      {cashSearchSuspended && (
+        <div className="mb-3 rounded border-2 border-red-950 bg-red-800 px-3 py-2.5 text-sm font-bold text-white">
+          Cash Fare search suspended until the following month{renewalDate ? ` — SerpApi renews ${renewalDate}` : ""}. Existing saved cash-fare results remain viewable.
+        </div>
+      )}
       {/* ── Search form ── */}
       <div className="mb-3 flex flex-wrap items-end gap-3 rounded-md border border-ink bg-paper-deep p-3">
         <div className="w-full flex flex-wrap items-center gap-2">
@@ -501,10 +507,11 @@ export default function CashFares({ proxyBase, prefill, autoResults }) {
         <button
           type="button"
           onClick={run}
-          disabled={loading}
-          className="ml-auto rounded bg-magenta px-4 py-2 text-sm font-semibold text-white hover:bg-magenta-deep disabled:opacity-40"
+          disabled={loading || cashSearchSuspended}
+          title={cashSearchSuspended ? "Cash Fare search suspended until the SerpApi monthly allowance renews" : undefined}
+          className="ml-auto rounded bg-magenta px-4 py-2 text-sm font-semibold text-white hover:bg-magenta-deep disabled:cursor-not-allowed disabled:opacity-40"
         >
-          {loading ? "Fetching fares…" : `${tripType === "roundtrip" ? "Get round-trip fares" : "Get cash fares"}${lookupCount > 1 ? ` (${lookupCount} lookups)` : ""}`}
+          {cashSearchSuspended ? "Cash Fare search suspended" : loading ? "Fetching fares…" : `${tripType === "roundtrip" ? "Get round-trip fares" : "Get cash fares"}${lookupCount > 1 ? ` (${lookupCount} lookups)` : ""}`}
         </button>
         <button
           type="button"

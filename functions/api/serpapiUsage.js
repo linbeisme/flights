@@ -13,7 +13,8 @@ export function normalizeSerpApiUsage(data = {}) {
     ? Math.max(0, searchesPerMonth - thisMonthUsage)
     : null;
   const totalSearchesLeft = reportedLeft != null ? Math.max(0, reportedLeft) : calculatedLeft;
-  const warningThreshold = searchesPerMonth != null ? Math.max(1, Math.floor(searchesPerMonth * 0.8)) : 200;
+  const warningThreshold = searchesPerMonth != null ? Math.max(1, Math.floor(searchesPerMonth * 0.75) + 1) : 188;
+  const usagePercent = searchesPerMonth && thisMonthUsage != null ? Math.max(0, (thisMonthUsage / searchesPerMonth) * 100) : null;
   return {
     available: true,
     thisMonthUsage,
@@ -22,8 +23,10 @@ export function normalizeSerpApiUsage(data = {}) {
     totalSearchesLeft,
     planRenewalDate: data.plan_renewal_date || null,
     warningThreshold,
-    warning: thisMonthUsage != null && thisMonthUsage >= warningThreshold,
-    exhausted: totalSearchesLeft != null && totalSearchesLeft <= 0,
+    usagePercent,
+    warning: usagePercent != null && usagePercent > 75,
+    critical: usagePercent != null && usagePercent > 95 && usagePercent < 100,
+    exhausted: usagePercent != null ? usagePercent >= 100 : totalSearchesLeft != null && totalSearchesLeft <= 0,
   };
 }
 

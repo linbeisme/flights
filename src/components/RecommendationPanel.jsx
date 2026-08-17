@@ -58,6 +58,13 @@ function RouteDetails({ r }) {
       <p className="mt-1 text-xs text-ink-soft">
         {r.stops === 0 ? "Nonstop" : `${r.stops ?? "?"} stop${r.stops === 1 ? "" : "s"}${r.connections?.length ? ` via ${r.connections.join(", ")}` : ""}`} · {formatDuration(r.totalMinutes)}{layoverText}
       </p>
+      {(r.aircraft || r.fareClasses) && (
+        <p className="mt-1 font-data text-[11px] text-ink-soft">
+          {r.aircraft && <>Aircraft: <strong className="text-ink">{r.aircraft}</strong></>}
+          {r.aircraft && r.fareClasses && <span> · </span>}
+          {r.fareClasses && <>Fare class: <strong className="text-ink">{r.fareClasses}</strong></>}
+        </p>
+      )}
     </>
   );
 }
@@ -81,6 +88,8 @@ function FlightInfoPopover({ r, searchedAt, compact = false, align = "left" }) {
           <dt className="text-ink-soft">Departure</dt><dd className="font-data">{r.date || "Date not supplied"} · {r.departTime || "Time not supplied"}</dd>
           <dt className="text-ink-soft">Arrival</dt><dd className="font-data">{r.arriveTime || "Time not supplied"}{r.arrivesNextDay ? " +1 day" : ""}</dd>
           <dt className="text-ink-soft">Operating</dt><dd>{carriers}</dd>
+          <dt className="text-ink-soft">Aircraft</dt><dd className="font-data">{r.aircraft || "Not supplied"}</dd>
+          <dt className="text-ink-soft">Fare class</dt><dd className="font-data font-bold">{r.fareClasses || "Not supplied"}</dd>
           <dt className="text-ink-soft">Seats</dt><dd>{r.seats == null ? "Available; count not supplied" : `${r.seats} award seat${r.seats === 1 ? "" : "s"}`}</dd>
           <dt className="text-ink-soft">Checked</dt><dd>{when(r.checkedAt || searchedAt)}</dd>
         </dl>
@@ -196,7 +205,10 @@ function Card({ title, r, searchedAt, pax }) {
       <div className="mt-3 grid grid-cols-2 gap-2 font-data text-xs">
         <div>
           <span className="text-ink-soft">Redeem</span>
-          <div className="font-bold">{r.points.toLocaleString()} pts + <TaxDisplay r={r} /></div>
+          <div className="mt-0.5 flex flex-wrap items-baseline gap-1">
+            <strong className="font-data text-lg font-extrabold leading-none text-ink">{r.points.toLocaleString()} pts</strong>
+            <span className="text-xs font-bold">+ <TaxDisplay r={r} /></span>
+          </div>
         </div>
         <div>
           <span className="text-ink-soft">Cash fare</span>
@@ -232,7 +244,7 @@ function Card({ title, r, searchedAt, pax }) {
         </div>
         <div>
           <span className="text-ink-soft">Realized CPP</span>
-          <div className="font-bold">{r.cpp == null ? "—" : `${r.cpp.toFixed(2)}¢`}</div>
+          <div className="mt-0.5 font-data text-xl font-extrabold leading-none text-ink">{r.cpp == null ? "—" : `${r.cpp.toFixed(2)}¢`}</div>
         </div>
         <div>
           <span className="text-ink-soft">Confidence</span>
@@ -269,6 +281,7 @@ function AlternativeRow({ r, searchedAt, pax, status = "qualified" }) {
             {r.stops === 0 ? "Nonstop" : `${r.stops ?? "?"} stop${r.stops === 1 ? "" : "s"}${r.connections?.length ? ` via ${r.connections.join(", ")}` : ""}`}
             {r.layovers?.length ? ` · layover ${r.layovers.map(formatDuration).join(", ")}` : ""} · {formatDuration(r.totalMinutes)}
           </p>
+          {(r.aircraft || r.fareClasses) && <p className="font-data text-[10px] text-ink-soft">{r.aircraft ? `Aircraft ${r.aircraft}` : ""}{r.aircraft && r.fareClasses ? " · " : ""}{r.fareClasses ? `Fare class ${r.fareClasses}` : ""}</p>}
         </div>
         {notRecommended
           ? <span className="rounded bg-warn/15 px-2 py-1 font-data text-[10px] font-bold uppercase text-warn">Not recommended</span>

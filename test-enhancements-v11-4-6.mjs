@@ -11,11 +11,11 @@ const normalized = normalizeSerpApiUsage({
   total_searches_left: 50,
   plan_renewal_date: "2026-09-14",
 });
-assert.equal(normalized.warningThreshold, 200);
+assert.equal(normalized.warningThreshold, 188);
 assert.equal(normalized.warning, true);
 assert.equal(normalized.totalSearchesLeft, 50);
 assert.equal(normalized.planRenewalDate, "2026-09-14");
-console.log("✓ SerpApi 80% warning threshold is 200 on a 250-search plan");
+console.log("✓ retained SerpApi quota warning behavior under v11.4.7 thresholds");
 
 {
   const originalFetch = globalThis.fetch;
@@ -116,4 +116,4 @@ assert.match(flightApi, /selectedCabins\.has\("business"\)/);
 assert.match(flightApi, /quotaCap/);
 assert.match(routeManager, /Only cabins with award space in both directions are sent to SerpApi/);
 assert.match(worker, /\/api\/serpapi-usage/);
-console.log("✓ selected-cabin-only CPP flow and quota UI are wired into v11.4.6");
+console.log("✓ selected-cabin-only CPP flow and quota UI are retained in v11.4.7");

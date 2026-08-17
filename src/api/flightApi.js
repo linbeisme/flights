@@ -190,6 +190,22 @@ export async function getCashFareDataset(proxyBase, origin, destination, date, c
   return { source: "unavailable", currency: BASE_CURRENCY, benchmarkPrice: null, benchmarkMethod: null, scope: "route-date-cabin", flights: [] };
 }
 
+export function segmentMetadata(segments = []) {
+  const details = (segments || []).map((segment) => ({
+    flightNumber: segment.FlightNumber || null,
+    fareClass: segment.FareClass || null,
+    aircraft: segment.AircraftName || segment.AircraftCode || null,
+    aircraftCode: segment.AircraftCode || null,
+  })).filter((segment) => segment.flightNumber || segment.fareClass || segment.aircraft);
+  const aircraft = [...new Set(details.map((segment) => segment.aircraft).filter(Boolean))];
+  const fareClasses = [...new Set(details.map((segment) => segment.fareClass).filter(Boolean))];
+  return {
+    segmentDetails: details,
+    aircraft: aircraft.join(" / "),
+    fareClasses: fareClasses.join(" / "),
+  };
+}
+
 function normalizeTrip(trip, availability, prog, cashByKey) {
   const cabin = (trip.Cabin || "").toLowerCase();
   if (!VALID_CABINS.has(cabin)) return null;
@@ -209,6 +225,7 @@ function normalizeTrip(trip, availability, prog, cashByKey) {
   const stops = trip.Stops ?? connections.length;
   const totalMinutes = trip.TotalDuration ?? null;
   const flightNumbers = trip.FlightNumbers || "";
+  const metadata = segmentMetadata(segs);
   const cashSelection = selectCashFareForTrip(
     { departMin, arriveMin, stops, connections, totalMinutes, flightNumbers, carriers: parseCarriers(trip.Carriers) },
     cashByKey[`${cabin}|${availability.Date}`] || null
@@ -250,6 +267,9 @@ function normalizeTrip(trip, availability, prog, cashByKey) {
     totalMinutes,
     seats: normalizeSeatCount(trip.RemainingSeats, prog.id),
     flightNumbers,
+    aircraft: metadata.aircraft || null,
+    fareClasses: metadata.fareClasses || null,
+    segmentDetails: metadata.segmentDetails,
     availabilityUpdatedAt: providerUpdatedAt(trip, availability),
     cpp: computeCPP(cash, taxes != null && taxCurrency.code === BASE_CURRENCY ? taxes : null, points),
   };
@@ -384,6 +404,9 @@ async function searchAwardsLiveBundle({ proxyBase, origin, destination, date, pr
           totalMinutes: null,
           seats: normalizeSeatCount(remainingSeats, prog.id),
           flightNumbers: "",
+          aircraft: null,
+          fareClasses: null,
+          segmentDetails: [],
           availabilityUpdatedAt: providerUpdatedAt({}, a),
           cpp: computeCPP(cash, taxes != null && taxCurrency.code === BASE_CURRENCY ? taxes : null, points),
         });

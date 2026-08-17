@@ -81,7 +81,7 @@ function CppBadge({ cpp }) {
       : "border-ink bg-card text-ink";
   return (
     <div className={`w-28 rounded border px-2 py-1.5 text-center ${tone}`} title="Cents per point: ((cash fare − taxes) / points) × 100">
-      <div className="font-data text-lg font-bold leading-none">{cpp.toFixed(2)}¢</div>
+      <div className="font-data text-2xl font-extrabold leading-none">{cpp.toFixed(2)}¢</div>
       <div className="mt-1 text-[9px] uppercase tracking-widest opacity-80">
         {strong ? "strong cpp" : weak ? "weak cpp" : "cpp"}
       </div>
@@ -161,6 +161,13 @@ function ResultRow({ r, pax, searchedAt }) {
           {/* Program description moved to the right, above the CPP box.
               Remaining chips enlarged ~30% (text-[10px] → text-[13px],
               px-1.5 py-0.5 → px-2 py-1) for easier scanning. */}
+          {(r.aircraft || r.fareClasses) && (
+            <div className="mt-1 font-data text-[11px] text-ink-soft">
+              {r.aircraft && <span>Aircraft: <strong className="text-ink">{r.aircraft}</strong></span>}
+              {r.aircraft && r.fareClasses && <span> · </span>}
+              {r.fareClasses && <span>Fare class: <strong className="text-ink">{r.fareClasses}</strong></span>}
+            </div>
+          )}
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <span
               className="rounded border px-2 py-1 font-data text-[13px] font-semibold"
@@ -190,8 +197,8 @@ function ResultRow({ r, pax, searchedAt }) {
 
         {/* Costs — cash fare promoted to headline size */}
         <div className="text-right font-data">
-          <div className="text-base font-bold">
-            {r.points.toLocaleString()} <span className="text-xs font-normal text-ink-soft">pts</span>
+          <div className="text-xl font-extrabold leading-none">
+            {r.points.toLocaleString()} <span className="text-sm font-bold text-ink-soft">pts</span>
           </div>
           <div className="text-xs text-ink-soft">
             + {r.taxesOriginal == null ? "taxes/fees not supplied" : `${formatMoney(r.taxesOriginal, r.taxesCurrency || BASE_CURRENCY)} taxes/fees`}
