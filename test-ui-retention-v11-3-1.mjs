@@ -5,12 +5,13 @@ const read = (p) => readFileSync(p, "utf8");
 const app = read("src/App.jsx");
 const filters = read("src/components/FilterSidebar.jsx");
 const routes = read("src/components/RouteManager.jsx");
+const searchForm = read("src/components/SearchForm.jsx");
 const recs = read("src/components/RecommendationPanel.jsx");
 const same = read("src/components/SameFlightView.jsx");
 
 for (const fragment of [
   "<RouteManager",
-  "<FilterSidebar",
+  "<SearchForm",
   "<RecommendationPanel",
   "<FlightResults",
   "<SameFlightView",
@@ -31,7 +32,11 @@ for (const fragment of [
   "Clear all",
 ]) assert.match(filters, new RegExp(fragment));
 
-assert.match(routes, /Saved routes/i);
+// v11.5: FilterSidebar is embedded under "Advanced filters" in the search form; saved routes are Favorites.
+assert.match(searchForm, /<FilterSidebar/);
+assert.match(searchForm, /Advanced filters/);
+assert.match(routes, /Favorites/);
+assert.match(routes, /Show routes/);
 assert.match(recs, /Recommended redemptions/i);
 assert.match(recs, /Other qualifying redemptions/i);
 assert.match(recs, /Cash fare/i);

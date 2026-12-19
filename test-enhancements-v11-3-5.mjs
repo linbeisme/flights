@@ -11,7 +11,7 @@ const rec = fs.readFileSync("src/components/RecommendationPanel.jsx", "utf8");
 const health = fs.readFileSync("functions/api/health.js", "utf8");
 
 assert.match(app, /v11\.4\.7/);
-assert.match(health, /version: "11\.4\.7"/);
+assert.match(health, /version: "11\.5\.1"/);
 assert.match(app, /details\[data-pb-popover\]\[open\]/);
 assert.match(app, /removeAttribute\("open"\)/);
 assert.match(rec, /data-pb-popover/);

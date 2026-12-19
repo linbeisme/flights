@@ -46,11 +46,12 @@ const pad = (n) => String(n).padStart(2, "0");
 const toHHMM = (min) => `${pad(Math.floor((min % 1440) / 60))}:${pad(min % 60)}`;
 const toMinute = (t) => (t && /^\d{2}:\d{2}$/.test(t) ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)) : null);
 
-async function fetchJson(url, timeoutMs = 20000) {
+async function fetchJson(url, timeoutMs = 20000, signal) {
+  signal?.throwIfAborted();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: ctrl.signal });
+    const res = await fetch(url, { signal: signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ""}`);
@@ -159,10 +160,10 @@ export function selectCashFareForTrip(trip, dataset) {
   };
 }
 
-export async function getCashFareDataset(proxyBase, origin, destination, date, cabin) {
+export async function getCashFareDataset(proxyBase, origin, destination, date, cabin, signal) {
   try {
     const url = `${proxyBase}/api/cashfare?origin=${origin}&destination=${destination}&date=${date}&cabin=${cabin}&list=1`;
-    const data = await fetchJson(url, 20000);
+    const data = await fetchJson(url, 20000, signal);
     const currency = data.currency || BASE_CURRENCY;
     const flights = (data.flights || []).map((f) => ({
       ...f,
@@ -308,13 +309,13 @@ export function cashRowsFromDatasets(cashByKey, origin, destination) {
   }).sort((left, right) => left.price - right.price || String(left.searchDate).localeCompare(String(right.searchDate)));
 }
 
-async function searchAwardsLiveBundle({ proxyBase, origin, destination, date, programIds, flex = 0, includeCash = true, cabins = ["economy", "premium", "business", "first"] }) {
+async function searchAwardsLiveBundle({ proxyBase, origin, destination, date, programIds, flex = 0, includeCash = true, cabins = ["economy", "premium", "business", "first"], signal }) {
   const base = (proxyBase || "").replace(/\/$/, "");
   const sources = PROGRAMS.filter((p) => programIds.includes(p.id)).map((p) => p.source).join(",");
   const startDate = flex > 0 ? addDays(date, -flex) : date;
   const endDate = flex > 0 ? addDays(date, flex) : date;
   const searchUrl = `${base}/api/search?origin_airport=${origin}&destination_airport=${destination}&start_date=${startDate}&end_date=${endDate}&sources=${sources}&take=500`;
-  const search = await fetchJson(searchUrl);
+  const search = await fetchJson(searchUrl, 20000, signal);
   const avail = (search.data || []).filter((a) => PROGRAMS.some((p) => p.source === a.Source && programIds.includes(p.id)));
 
   const CASH_FETCH_CAP = 12;
@@ -331,19 +332,19 @@ async function searchAwardsLiveBundle({ proxyBase, origin, destination, date, pr
   const pairList = [...pairs];
   const cashByKey = {};
   let quota = { available: false };
-  if (pairList.length) quota = await getSerpApiUsage(base);
+  if (pairList.length) quota = await getSerpApiUsage(base, signal);
   const quotaCap = quota?.available && Number.isFinite(quota.totalSearchesLeft) ? Math.max(0, quota.totalSearchesLeft) : CASH_FETCH_CAP;
   const fetchLimit = Math.min(CASH_FETCH_CAP, quotaCap, pairList.length);
   await Promise.all(pairList.slice(0, fetchLimit).map(async (key) => {
     const [cabin, d] = key.split("|");
-    cashByKey[key] = await getCashFareDataset(base, origin, destination, d, cabin);
+    cashByKey[key] = await getCashFareDataset(base, origin, destination, d, cabin, signal);
   }));
   for (const key of pairList.slice(fetchLimit)) {
     cashByKey[key] = { source: "unavailable", currency: BASE_CURRENCY, benchmarkPrice: null, benchmarkMethod: quota?.available && quotaCap < pairList.length ? "serpapi-quota-cap" : "cash-fetch-cap", scope: "route-date-cabin", flights: [] };
   }
 
   const detailTargets = avail.slice(0, 15);
-  const tripSets = await mapWithConcurrency(detailTargets, 3, (a) => fetchJson(`${base}/api/search?trips=${encodeURIComponent(a.ID)}`));
+  const tripSets = await mapWithConcurrency(detailTargets, 3, (a) => fetchJson(`${base}/api/search?trips=${encodeURIComponent(a.ID)}`, 20000, signal));
   const results = [];
   detailTargets.forEach((a, i) => {
     const prog = PROGRAMS.find((p) => p.source === a.Source);
@@ -461,13 +462,13 @@ async function mapCashQueriesWithConcurrency(items, limit, fn) {
   return output;
 }
 
-export async function searchCashFares({ proxyBase = "", origin, destination, date, flex = 0, cabins }) {
+export async function searchCashFares({ proxyBase = "", origin, destination, date, flex = 0, cabins, signal }) {
   const base = (proxyBase || "").replace(/\/$/, "");
   const dates = cashSearchDates(date, flex);
   const queries = dates.flatMap((searchDate) => cabins.map((cabin) => ({ searchDate, cabin })));
   const perQuery = await mapCashQueriesWithConcurrency(queries, 4, async ({ searchDate, cabin }) => {
     try {
-      const data = await fetchJson(`${base}/api/cashfare?origin=${origin}&destination=${destination}&date=${searchDate}&cabin=${cabin}&list=1`, 20000);
+      const data = await fetchJson(`${base}/api/cashfare?origin=${origin}&destination=${destination}&date=${searchDate}&cabin=${cabin}&list=1`, 20000, signal);
       if (data.source !== "serpapi") return [];
       const currency = data.currency || BASE_CURRENCY;
       return (data.flights || []).map((f, i) => ({

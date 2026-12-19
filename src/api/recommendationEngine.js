@@ -74,7 +74,7 @@ export function validateRecommendationPrefs(prefs = DEFAULT_RECOMMENDATION_PREFS
   return { valid: errors.length === 0, errors, warnings };
 }
 
-export function enrichResult(r, cppLibrary = EMPTY_CPP_LIBRARY, fxRates = {}) {
+export function enrichResult(r, cppLibrary = EMPTY_CPP_LIBRARY, fxRates = {}, now = new Date()) {
   const valuation = cppLibrary?.map?.[r.program] || null;
   const referenceCpp = valuation?.cpp ?? null;
   const rawTaxes = r.taxesOriginal ?? r.taxes;
@@ -82,7 +82,7 @@ export function enrichResult(r, cppLibrary = EMPTY_CPP_LIBRARY, fxRates = {}) {
   const taxesCurrency = normalizeCurrencyCode(r.taxesCurrency) || BASE_CURRENCY;
   const fx = taxesOriginal == null
     ? { usd: null, rate: null, status: "taxes-unavailable", currency: taxesCurrency }
-    : convertToUsd(taxesOriginal, taxesCurrency, fxRates);
+    : convertToUsd(taxesOriginal, taxesCurrency, fxRates, now);
   const taxesUsd = fx.usd;
   const pointEconomicCost = referenceCpp == null ? null : (Number(r.points || 0) * referenceCpp) / 100;
   const economicCost = pointEconomicCost == null || taxesUsd == null ? null : pointEconomicCost + taxesUsd;
@@ -189,11 +189,11 @@ function scorePool(pool, prefs, preferred, avoid) {
   }).sort((a, b) => b.recommendationScore - a.recommendationScore);
 }
 
-export function scoreResults(results, prefs = DEFAULT_RECOMMENDATION_PREFS, cppLibrary = EMPTY_CPP_LIBRARY, fxRates = {}) {
+export function scoreResults(results, prefs = DEFAULT_RECOMMENDATION_PREFS, cppLibrary = EMPTY_CPP_LIBRARY, fxRates = {}, now = new Date()) {
   const validation = validateRecommendationPrefs(prefs);
   if (!validation.valid) return { scored: [], excluded: [], validation, usedFallback: false, eligibleCount: 0 };
 
-  const enriched = results.map((r) => enrichResult(r, cppLibrary, fxRates));
+  const enriched = results.map((r) => enrichResult(r, cppLibrary, fxRates, now));
   const preferred = codes(prefs.preferredAirports);
   const avoid = codes(prefs.avoidAirports);
   const eligible = enriched.filter((r) => recommendationExclusionReasons(r, prefs).length === 0);
@@ -219,8 +219,8 @@ export function scoreResults(results, prefs = DEFAULT_RECOMMENDATION_PREFS, cppL
   };
 }
 
-export function buildRecommendations(results, prefs, cppLibrary = EMPTY_CPP_LIBRARY, fxRates = {}) {
-  const scoredResult = scoreResults(results, prefs, cppLibrary, fxRates);
+export function buildRecommendations(results, prefs, cppLibrary = EMPTY_CPP_LIBRARY, fxRates = {}, now = new Date()) {
+  const scoredResult = scoreResults(results, prefs, cppLibrary, fxRates, now);
   const { scored, excluded, validation, usedFallback, eligibleCount } = scoredResult;
   if (!validation.valid || !scored.length) return { scored, cards: [], other: [], notRecommended: excluded || [], validation, usedFallback, eligibleCount };
   const complete = scored.filter((r) => r.economicCost != null && r.cpp != null);

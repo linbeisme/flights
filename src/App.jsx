@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import RouteManager, { MAX_SELECTED, sortSavedRoutes } from "./components/RouteManager.jsx";
-import FilterSidebar from "./components/FilterSidebar.jsx";
 import FlightResults from "./components/FlightResults.jsx";
 import CashFares from "./components/CashFares.jsx";
 import RecommendationPanel from "./components/RecommendationPanel.jsx";
@@ -8,10 +7,15 @@ import FxPanel from "./components/FxPanel.jsx";
 import SameFlightView from "./components/SameFlightView.jsx";
 import RoundTripResults from "./components/RoundTripResults.jsx";
 import CppReferencePanel from "./components/CppReferencePanel.jsx";
-import { buildDefaultRoutes } from "./data/defaults.js";
+import SearchForm from "./components/SearchForm.jsx";
+import PresetPicker from "./components/PresetPicker.jsx";
+import {
+  addToComparison, applyPreset, draftToTrip, findDuplicateFavorite, formatTripLabel, cabinSummary, migrateFavorites,
+  newDraft, routeToDraft, searchSignature, tripKey, validateTrip,
+} from "./api/searchFlow.js";
 import { DEMO_ROUTES, getDemoResultsForRoutes } from "./data/demoData.js";
 import { DEFAULT_RECOMMENDATION_PREFS, enrichResult } from "./api/recommendationEngine.js";
-import { EMPTY_CPP_LIBRARY, loadCppLibrary, loadStoredCppOverride, saveStoredCppOverride, clearStoredCppOverride } from "./api/cppLibrary.js";
+import { EMPTY_CPP_LIBRARY, buildCppLibrary, loadCppLibrary, loadStoredCppOverride, saveStoredCppOverride, clearStoredCppOverride } from "./api/cppLibrary.js";
 import { assertLiveResults, isSafeLiveHistoryEntry, sanitizeLiveHistory } from "./api/modeIntegrity.js";
 import { searchAwardsWithCash, applyFilters, DEFAULT_UI_FILTERS } from "./api/flightApi.js";
 import { currenciesNeedingFx } from "./api/currency.js";
@@ -25,6 +29,7 @@ const LS_SETTINGS = "pointsboard.settings.v2";
 const LS_HISTORY = "pointsboard.history.v1";
 const LS_FX = "pointsboard.fx.v1";
 const HISTORY_MAX = 20;
+const queueSignature = (trips) => JSON.stringify(trips.map(tripKey));
 
 async function mapWithConcurrency(items, limit, fn) {
   const output = new Array(items.length);
@@ -59,21 +64,35 @@ function loadSafeHistory() {
   return sanitizeLiveHistory(loadJSON(LS_HISTORY, []), HISTORY_MAX);
 }
 
+// Saved routes from every earlier version are the favorites: same storage
+// key, same records. migrateFavorites only fills in missing defaults.
 function loadStartupRoutes() {
-  return sortSavedRoutes(loadJSON(LS_ROUTES, []));
+  return sortSavedRoutes(migrateFavorites(loadJSON(LS_ROUTES, [])));
 }
 
 
 export default function App() {
-  // First start = a clean slate: no routes until the user adds one (or
-  // clicks "Restore defaults" for the 22 presets). Persisted routes
-  // from earlier sessions load normally.
+  // One-click search: the form (draft) is the trip being searched. Favorites
+  // (the persisted "saved routes") are optional shortcuts, and the comparison
+  // queue is an optional batch. Demo favorites live in memory only, so Demo
+  // can never overwrite what the user saved.
   const [routes, setRoutes] = useState(loadStartupRoutes);
+  const [demoRoutes, setDemoRoutes] = useState(DEMO_ROUTES);
   const [settings, setSettings] = useState(() =>
     loadJSON(LS_SETTINGS, { proxyBase: "", theme: "day", dataMode: "live" })
   );
   const [history, setHistory] = useState(loadSafeHistory);
-  const [selectedIds, setSelectedIds] = useState([]);
+  const [draft, setDraft] = useState(() => newDraft());
+  const [editingId, setEditingId] = useState(null);
+  const [queue, setQueue] = useState([]);
+  const [queueNotice, setQueueNotice] = useState(null);
+  const [lastRun, setLastRun] = useState(null);
+  const [requestScope, setRequestScope] = useState(() => new AbortController());
+  const activeSearch = useRef(null);
+  const liveForm = useRef(null);
+  const [formErrors, setFormErrors] = useState([]);
+  const [formNotice, setFormNotice] = useState(null);
+  const [showPresets, setShowPresets] = useState(false);
   const [pax, setPax] = useState(1);
   const [filters, setFilters] = useState({ ...DEFAULT_UI_FILTERS });
   const [results, setResults] = useState([]);
@@ -88,7 +107,9 @@ export default function App() {
   const [cppLibrary, setCppLibrary] = useState(EMPTY_CPP_LIBRARY);
   const [baseCppLibrary, setBaseCppLibrary] = useState(EMPTY_CPP_LIBRARY);
   const [cppLibraryError, setCppLibraryError] = useState("");
-  const [fxRates, setFxRates] = useState(() => loadJSON(LS_FX, {}));
+  const [liveFxRates, setLiveFxRates] = useState(() => loadJSON(LS_FX, {}));
+  const [demoFxRates, setDemoFxRates] = useState({});
+  const [demoCppLibrary, setDemoCppLibrary] = useState(null);
   const [cashAutoResults, setCashAutoResults] = useState(null);
   const [roundTripData, setRoundTripData] = useState(null);
   const [serpUsage, setSerpUsage] = useState({ available: false });
@@ -96,22 +117,25 @@ export default function App() {
   useEffect(() => saveJSON(LS_ROUTES, routes), [routes]);
   useEffect(() => saveJSON(LS_SETTINGS, settings), [settings]);
   useEffect(() => saveJSON(LS_HISTORY, history), [history]);
-  useEffect(() => saveJSON(LS_FX, fxRates), [fxRates]);
+  useEffect(() => saveJSON(LS_FX, liveFxRates), [liveFxRates]);
   useEffect(() => {
     let cancelled = false;
     if (settings.dataMode !== "live") {
       setSerpUsage({ available: false });
       return () => { cancelled = true; };
     }
-    getSerpApiUsage(settings.proxyBase).then((usage) => { if (!cancelled) setSerpUsage(usage); });
+    const signal = requestScope.signal;
+    getSerpApiUsage(settings.proxyBase, signal).then((usage) => {
+      if (!cancelled && !signal.aborted) setSerpUsage(usage);
+    });
     return () => { cancelled = true; };
-  }, [settings.proxyBase, settings.dataMode]);
+  }, [settings.proxyBase, settings.dataMode, requestScope]);
 
   async function refreshSerpUsage() {
-    if (settings.dataMode !== "live") return { available: false };
-    const usage = await getSerpApiUsage(settings.proxyBase);
-    setSerpUsage(usage);
-    return usage;
+    const signal = requestScope.signal;
+    if (settings.dataMode !== "live" || signal.aborted) return;
+    const usage = await getSerpApiUsage(settings.proxyBase, signal);
+    if (!signal.aborted) setSerpUsage(usage);
   }
   useEffect(() => {
     let cancelled = false;
@@ -138,8 +162,9 @@ export default function App() {
 
   function applyCppOverride(document) {
     try {
-      const nextLibrary = saveStoredCppOverride(document);
-      setCppLibrary(nextLibrary);
+      const nextLibrary = isDemo ? buildCppLibrary(document, { override: true }) : saveStoredCppOverride(document);
+      if (isDemo) setDemoCppLibrary(nextLibrary);
+      else setCppLibrary(nextLibrary);
       setCppLibraryError("");
       return nextLibrary;
     } catch (err) {
@@ -149,8 +174,11 @@ export default function App() {
   }
 
   function resetCppOverride() {
-    clearStoredCppOverride();
-    setCppLibrary(baseCppLibrary);
+    if (isDemo) setDemoCppLibrary(baseCppLibrary);
+    else {
+      clearStoredCppOverride();
+      setCppLibrary(baseCppLibrary);
+    }
     setCppLibraryError("");
   }
 
@@ -170,13 +198,27 @@ export default function App() {
     return () => document.removeEventListener("pointerdown", closeOpenPopovers);
   }, []);
 
-  const selectedRoutes = routes.filter((r) => selectedIds.includes(r.id));
+  const isDemo = settings.dataMode === "demo";
+  const fxRates = isDemo ? demoFxRates : liveFxRates;
+  const setFxRates = isDemo ? setDemoFxRates : setLiveFxRates;
+  const displayCppLibrary = isDemo ? demoCppLibrary || baseCppLibrary : cppLibrary;
+  const favorites = isDemo ? demoRoutes : routes;
+  const setFavorites = isDemo ? setDemoRoutes : setRoutes;
+
+  // Everything shown below the form describes the search that actually ran.
+  const selectedRoutes = useMemo(() => lastRun?.trips || [], [lastRun]);
   const routeExpansion = useMemo(() => expandSelectedRoutes(selectedRoutes), [selectedRoutes]);
   const roundTripRoute = selectedRoutes.length === 1 && selectedRoutes[0].tripType === "roundtrip" ? selectedRoutes[0] : null;
   const roundTripPairs = useMemo(
     () => roundTripRoute ? roundTripDatePairs(roundTripRoute.date, roundTripRoute.returnDate, roundTripRoute.flex || 0) : [],
     [roundTripRoute?.date, roundTripRoute?.returnDate, roundTripRoute?.flex]
   );
+  const draftTrip = useMemo(() => draftToTrip(draft, "draft"), [draft]);
+  const draftValid = useMemo(() => validateTrip(draft, { live: !isDemo }).ok, [draft, isDemo]);
+  const currentSignature = searchSignature({ trip: draftTrip, cabins: filters.cabins, programs: filters.programs, pax });
+  const resultsArePrevious = Boolean(lastRun && (loading || lastRun.signature !== currentSignature ||
+    (lastRun.kind === "comparison" && lastRun.queueSignature !== queueSignature(queue))));
+  const resultPax = lastRun?.pax ?? pax;
 
   useEffect(() => {
     if (roundTripRoute && activeTab === "sameFlight") setActiveTab("rewards");
@@ -193,19 +235,21 @@ export default function App() {
   // Cash tab fields follow the first selected route. A reward search also
   // sends its already-fetched live fare lists to the Cash Fares tab so the
   // same SerpApi lookups are not repeated.
-  const cashPrefill = selectedRoutes[0]
+  const prefillSource = selectedRoutes[0] || null;
+  const cashPrefill = prefillSource
     ? {
-        origin: selectedRoutes[0].origin,
-        destination: selectedRoutes[0].destination,
-        date: selectedRoutes[0].date,
-        returnDate: selectedRoutes[0].returnDate || "",
-        tripType: selectedRoutes[0].tripType || "oneway",
-        cashCabin: selectedRoutes[0].cashCabin || "economy",
-        flex: selectedRoutes[0].tripType === "roundtrip" ? Math.min(3, selectedRoutes[0].flex || 0) : selectedRoutes[0].flex || 0,
+        origin: prefillSource.origin,
+        destination: prefillSource.destination,
+        date: prefillSource.date,
+        returnDate: prefillSource.returnDate || "",
+        tripType: prefillSource.tripType || "oneway",
+        cashCabin: prefillSource.cashCabin || "economy",
+        flex: prefillSource.tripType === "roundtrip" ? Math.min(3, prefillSource.flex || 0) : prefillSource.flex || 0,
       }
     : null;
-  const effectiveFilters = useMemo(() => ({ ...filters, pax }), [filters, pax]);
-  const valuedResults = useMemo(() => results.map((row) => enrichResult(row, cppLibrary, fxRates)), [results, cppLibrary, fxRates]);
+  // Keep the completed passenger count while the other result filters can narrow cached rows.
+  const effectiveFilters = useMemo(() => ({ ...filters, pax: resultPax }), [filters, resultPax]);
+  const valuedResults = useMemo(() => results.map((row) => enrichResult(row, displayCppLibrary, fxRates)), [results, displayCppLibrary, fxRates]);
   const foreignCurrencies = useMemo(() => currenciesNeedingFx(results), [results]);
   const filtered = useMemo(() => applyFilters(valuedResults, effectiveFilters), [valuedResults, effectiveFilters]);
   const displayedRoundTripData = useMemo(() => {
@@ -220,11 +264,11 @@ export default function App() {
       (Number.isFinite(maximumRoundTripTaxes) && maximumRoundTripTaxes >= 0 && Number.isFinite(combo.taxesUsd) && combo.taxesUsd <= maximumRoundTripTaxes);
     for (const scenario of roundTripData.scenarios) {
       const outbound = applyFilters(
-        (scenario.outboundRows || []).map((row) => enrichResult(row, cppLibrary, fxRates)),
+        (scenario.outboundRows || []).map((row) => enrichResult(row, displayCppLibrary, fxRates)),
         directionalFilters
       );
       const returning = applyFilters(
-        (scenario.returnRows || []).map((row) => enrichResult(row, cppLibrary, fxRates)),
+        (scenario.returnRows || []).map((row) => enrichResult(row, displayCppLibrary, fxRates)),
         directionalFilters
       );
       const scenarioCash = (roundTripData.cashRows || []).filter((row) =>
@@ -236,7 +280,7 @@ export default function App() {
         outboundRows: outbound,
         returnRows: returning,
         cashRows: scenarioCash,
-        pax,
+        pax: resultPax,
       });
       sameProgram.push(...combinations.sameProgram.filter(taxesPass));
       splitProgram.push(...combinations.splitProgram.filter(taxesPass));
@@ -258,65 +302,136 @@ export default function App() {
       splitProgram: unique(splitProgram),
       activeFilters: effectiveFilters,
     };
-  }, [roundTripData, effectiveFilters, cppLibrary, fxRates, pax]);
+  }, [roundTripData, effectiveFilters, displayCppLibrary, fxRates, resultPax]);
 
-  // ── Route CRUD ────────────────────────────────────────────────────
-  const toggleSelect = (id) =>
-    setSelectedIds((ids) => {
-      if (ids.includes(id)) return ids.filter((x) => x !== id);
-      const route = routes.find((item) => item.id === id);
-      const hasRoundTrip = ids.some((selectedId) => routes.find((item) => item.id === selectedId)?.tripType === "roundtrip");
-      if (route?.tripType === "roundtrip" || hasRoundTrip) return [id];
-      return ids.length >= MAX_SELECTED ? ids : [...ids, id];
-    });
+  // ── Form, favorites, presets, comparison ───────────────────────────
+  const clearFormFeedback = () => { setFormErrors([]); setFormNotice(null); };
+  const updateDraft = (next) => { setDraft(next); if (formErrors.length) setFormErrors([]); if (formNotice) setFormNotice(null); };
 
-  const updateRoute = (id, patch) =>
-    setRoutes((rs) => rs.map((r) => {
-      if (r.id !== id) return r;
-      const next = { ...r, ...patch };
-      if (next.tripType === "roundtrip") next.flex = Math.min(3, Number(next.flex || 0));
-      return next;
-    }));
-
-  const updateNearby = (id, patch) =>
-    setRoutes((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
-
-  // Reverse Route Feature: one click swaps origin/destination and the
-  // change persists immediately via the routes effect above.
-  const reverseRoute = (id) =>
-    setRoutes((rs) =>
-      rs.map((r) =>
-        r.id === id ? { ...r, origin: r.destination, destination: r.origin } : r
-      )
-    );
+  // The saved route is only touched by an explicit "Update favorite".
+  const editFavorite = (route) => {
+    setDraft(routeToDraft(route));
+    setEditingId(route.id);
+    clearFormFeedback();
+    setShowPresets(false);
+    requestAnimationFrame(() => document.getElementById("search-form-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  const cancelEdit = () => { setEditingId(null); clearFormFeedback(); };
+  const editingFavorite = editingId ? favorites.find((route) => route.id === editingId) || null : null;
 
   const deleteRoute = (id) => {
-    setRoutes((rs) => rs.filter((r) => r.id !== id));
-    setSelectedIds((ids) => ids.filter((x) => x !== id));
+    setFavorites((rs) => rs.filter((r) => r.id !== id));
+    setQueue((q) => q.filter((trip) => trip.sourceId !== id));
+    if (editingId === id) setEditingId(null);
+  };
+  const togglePin = (id) => setFavorites((rs) => rs.map((r) => (r.id === id ? { ...r, pinned: !r.pinned } : r)));
+
+  const addRoute = (trip) => {
+    const route = { ...trip, id: `${trip.origin}-${trip.destination}-${Date.now()}`, createdAt: Date.now() };
+    setFavorites((rs) => [route, ...rs]);
+    return route;
   };
 
-  const addRoute = ({ origin, destination, date, returnDate = null, tripType = "oneway", cashCabin = "economy", flex = 0, nearbyOrigin = false, nearbyDestination = false, nearbyRadiusMiles = 50 }) => {
-    const route = { id: `${origin}-${destination}-${Date.now()}`, origin, destination, date, returnDate, tripType, cashCabin, flex: tripType === "roundtrip" ? Math.min(3, flex) : flex, nearbyOrigin, nearbyDestination, nearbyRadiusMiles };
-    setRoutes((rs) => [route, ...rs]);
-    setSelectedIds((ids) => {
-      if (tripType === "roundtrip") return [route.id];
-      const hasRoundTrip = ids.some((selectedId) => routes.find((item) => item.id === selectedId)?.tripType === "roundtrip");
-      if (hasRoundTrip) return [route.id];
-      return ids.length < MAX_SELECTED ? [...ids, route.id] : ids;
-    });
+  function saveFavorite(mode) {
+    const check = validateTrip(draft, { live: !isDemo });
+    if (!check.ok) { setFormErrors(check.errors); setFormNotice(null); return; }
+    const trip = draftToTrip(draft, "save");
+    const duplicate = findDuplicateFavorite(favorites, trip, mode === "update" ? editingId : null);
+    if (duplicate) { setFormErrors([]); setFormNotice({ type: "error", text: `${formatTripLabel(trip)} is already a favorite.` }); return; }
+    setFormErrors([]);
+    if (mode === "update" && editingId) {
+      const { id: _ignored, ...fields } = trip;
+      setFavorites((rs) => rs.map((r) => (r.id === editingId ? { ...r, ...fields } : r)));
+      setFormNotice({ type: "ok", text: `Favorite updated: ${formatTripLabel(trip)}.` });
+    } else {
+      const route = addRoute(trip);
+      setFormNotice({ type: "ok", text: `Saved as favorite: ${formatTripLabel(trip)}.${isDemo ? " Demo favorites are kept in memory only." : ""}` });
+      if (editingId) setEditingId(route.id);
+    }
+  }
+
+  const pickPreset = (preset) => {
+    setDraft((current) => applyPreset(current, preset));
+    setShowPresets(false);
+    clearFormFeedback();
+    setFormNotice({ type: "ok", text: `Filled the form with ${preset.origin} → ${preset.destination}. Nothing was saved.` });
   };
 
-  const resetDefaults = () => {
-    setRoutes(buildDefaultRoutes());
-    setSelectedIds([]); // nothing pre-selected — not even TPE-ICN
-  };
+  function queueTrip(trip, source) {
+    const outcome = addToComparison(queue, { ...trip, id: `cmp-${Date.now()}-${queue.length}`, sourceId: source || null });
+    setQueue(outcome.queue);
+    setQueueNotice({ kind: outcome.kind, message: outcome.message, previous: outcome.previous || null });
+  }
+  function addDraftToComparison() {
+    const check = validateTrip(draft, { live: !isDemo });
+    if (!check.ok) { setFormErrors(check.errors); return; }
+    setFormErrors([]);
+    queueTrip(draftToTrip(draft, "queued"), null);
+  }
+  const addFavoriteToComparison = (route) => queueTrip(route, route.id);
+  const removeFromComparison = (id) => { setQueue((q) => q.filter((trip) => trip.id !== id)); setQueueNotice(null); };
+  const clearComparison = () => { setQueue([]); setQueueNotice(null); };
+  const undoQueueSwitch = () => { if (queueNotice?.previous) setQueue(queueNotice.previous); setQueueNotice(null); };
+
+  // Primary action: search the trip currently shown in the form. No saving,
+  // no comparison batch, and no saved routes are required.
+  function searchFromForm() {
+    const check = validateTrip(draft, { live: !isDemo });
+    if (!check.ok) { setFormErrors(check.errors); setFormNotice(null); return; }
+    const trip = draftToTrip(draft, `run-${Date.now()}`);
+    startSearch([trip], { kind: "form", error: (errors) => { setFormErrors(errors); } });
+  }
+  function runFavorite(route) {
+    const check = validateTrip(route, { live: !isDemo });
+    if (!check.ok) { editFavorite(route); setFormErrors(check.errors); return; }
+    setDraft(routeToDraft(route));
+    setEditingId(null);
+    clearFormFeedback();
+    setFavorites((rs) => rs.map((r) => (r.id === route.id ? { ...r, lastRunAt: Date.now() } : r)));
+    startSearch([{ ...route }], { kind: "favorite", error: (errors) => setFormErrors(errors) });
+  }
+  function runComparison() {
+    if (queue.length === 0) return;
+    startSearch(queue, { kind: "comparison", error: (errors) => setQueueNotice({ kind: "full", message: errors[0].message, previous: null }) });
+  }
+
+  function startSearch(trips, { kind, error }) {
+    if (activeSearch.current || !trips.length) return;
+    const problems = trips.flatMap((trip) => validateTrip(trip, { live: !isDemo }).errors);
+    if (filters.cabins.length === 0) problems.push({ field: "cabin", message: "Select at least one cabin." });
+    if (filters.programs.length === 0) problems.push({ field: "programs", message: "Select at least one reward program in Advanced filters." });
+    if (problems.length) { error(problems); return; }
+    setFormErrors([]);
+    setFormNotice(null);
+    const nextRun = {
+      kind,
+      trips,
+      cabins: [...filters.cabins],
+      programs: [...filters.programs],
+      pax,
+      signature: kind === "favorite" ? searchSignature({ trip: trips[0], cabins: filters.cabins, programs: filters.programs, pax }) : currentSignature,
+      queueSignature: kind === "comparison" ? queueSignature(trips) : null,
+    };
+    setActiveTab("rewards");
+    void runSearch(nextRun);
+    // On phones the results sit below the form, so bring them into view.
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      requestAnimationFrame(() => document.querySelector('[data-testid="results-header"]')?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
+  }
 
   // ── Search across up to 5 one-way routes or one round trip ──────────
-  async function runSearch() {
-    if (selectedRoutes.length === 0) return;
+  async function runSearch(nextRun) {
+    const { trips } = nextRun;
+    // Locals describe THIS run, independent of the form and of render timing.
+    const selectedRoutes = trips;
+    const routeExpansion = expandSelectedRoutes(trips);
+    const roundTripRoute = trips.length === 1 && trips[0].tripType === "roundtrip" ? trips[0] : null;
+    const roundTripPairs = roundTripRoute ? roundTripDatePairs(roundTripRoute.date, roundTripRoute.returnDate, roundTripRoute.flex || 0) : [];
     const expandedRoutes = routeExpansion.routes;
 
-    if (settings.dataMode === "demo") {
+    if (isDemo) {
+      setLastRun(nextRun);
       if (roundTripRoute) {
         setResults([]);
         setRoundTripData(null);
@@ -331,13 +446,15 @@ export default function App() {
       setResults(demo);
       setSearchedAt(ts);
       setSearched(true);
-      setError(demo.length ? "" : "No pre-built demo results exist for the selected base or nearby routes. Demo mode never calls live APIs.");
+      setError(demo.length ? "" : "No demo results match the selected route and date. Choose a dated example from Demo Favorites.");
       return;
     }
 
+    const controller = new AbortController();
+    const signal = AbortSignal.any([requestScope.signal, controller.signal]);
+    activeSearch.current = controller;
     setLoading(true);
     setError("");
-    setSearched(true);
     try {
       if (roundTripRoute) {
         if (!roundTripPairs.length) throw new Error("Return date must be after the departure date.");
@@ -356,9 +473,11 @@ export default function App() {
             outboundDate: pair.outboundDate,
             returnDate: pair.returnDate,
             programIds: filters.programs,
+            signal,
           }),
         }));
 
+        signal.throwIfAborted();
         const selectedSet = new Set(selectedCashCabins);
         const cashTaskMap = new Map();
         for (const scenario of awardScenarios) {
@@ -384,9 +503,11 @@ export default function App() {
             adults: 1,
             datePairs: [pair],
             maxProviderRequests: 3,
+            signal,
           })
         );
 
+        signal.throwIfAborted();
         const ts = Date.now();
         const cashRows = cashPerTask.flat();
         const allAwardRows = [];
@@ -406,6 +527,8 @@ export default function App() {
           programIdsSearched: [...filters.programs],
           searchedAt: ts,
         };
+        setLastRun(nextRun);
+        setSearched(true);
         setResults(safeAwardRows);
         setRoundTripData(data);
         setSearchedAt(ts);
@@ -433,6 +556,8 @@ export default function App() {
             label,
             ts,
             pax,
+            cabins: nextRun.cabins,
+            programs: nextRun.programs,
             routes: selectedRoutes,
             results: safeAwardRows.slice(0, 220),
             roundTripData: data,
@@ -442,7 +567,6 @@ export default function App() {
         return;
       }
 
-      setRoundTripData(null);
       const perRoute = await mapWithConcurrency(expandedRoutes, 1, (r) =>
         searchAwardsWithCash({
           proxyBase: settings.proxyBase,
@@ -452,8 +576,11 @@ export default function App() {
           programIds: filters.programs,
           flex: r.flex || 0,
           cabins: filters.cabins,
+          includeCash: !serpUsage.exhausted,
+          signal,
         })
       );
+      signal.throwIfAborted();
       const ts = Date.now();
       const merged = dedupeExpandedResults(assertLiveResults(perRoute.flatMap((bundle) => bundle.awards))).map((row) => ({ ...row, checkedAt: ts }));
       const cashRoute = selectedRoutes[0] || null;
@@ -463,6 +590,9 @@ export default function App() {
           .filter((row) => !cashRoute || (row.origin === cashRoute.origin && row.destination === cashRoute.destination))
           .map((row) => [row.id, row])
       ).values()];
+      setLastRun(nextRun);
+      setSearched(true);
+      setRoundTripData(null);
       setResults(merged);
       setSearchedAt(ts);
       setCashAutoResults({
@@ -485,34 +615,45 @@ export default function App() {
           .join(" · ") + (pax > 1 ? ` · ${pax} pax` : "");
       setHistory((h) =>
         [
-          { id: `h-${ts}`, schemaVersion: 3, tripType: "oneway", dataMode: "live", label, ts, pax, routes: selectedRoutes, results: merged.slice(0, 180) },
+          { id: `h-${ts}`, schemaVersion: 3, tripType: "oneway", dataMode: "live", label, ts, pax, cabins: nextRun.cabins, programs: nextRun.programs, routes: selectedRoutes, results: merged.slice(0, 180) },
           ...h,
         ].slice(0, HISTORY_MAX)
       );
     } catch (e) {
-      setResults([]);
-      setRoundTripData(null);
-      setSearchedAt(null);
-      setError(e.message || "Unknown error");
+      if (!signal.aborted) {
+        setError(e.message || "Search failed.");
+        controller.abort();
+      }
     } finally {
-      await refreshSerpUsage();
-      setLoading(false);
+      if (activeSearch.current === controller) {
+        activeSearch.current = null;
+        setLoading(false);
+        void refreshSerpUsage();
+      }
     }
   }
 
-  // Clear results: wipe the current result set (history keeps its copies).
+  function cancelAwardSearch() {
+    activeSearch.current?.abort();
+    activeSearch.current = null;
+    setLoading(false);
+  }
+
   function clearResults() {
+    cancelAwardSearch();
     setResults([]);
     setRoundTripData(null);
     setSearchedAt(null);
     setSearched(false);
     setError("");
+    setLastRun(null);
   }
 
-  // Clear all: results AND the route selection, back to a blank slate.
+  // Clear all: results AND the comparison batch. The form and favorites stay.
   function clearAll() {
     clearResults();
-    setSelectedIds([]);
+    setQueue([]);
+    setQueueNotice(null);
   }
 
   function loadHistory(id) {
@@ -522,14 +663,28 @@ export default function App() {
       setError("Saved-search history can only restore verified live results while Live mode is active.");
       return;
     }
+    cancelAwardSearch();
     const savedRoutes = Array.isArray(entry.routes) ? entry.routes.filter((route) => route?.id) : [];
-    if (savedRoutes.length) {
-      setRoutes((current) => {
-        const savedIds = new Set(savedRoutes.map((route) => route.id));
-        return [...savedRoutes, ...current.filter((route) => !savedIds.has(route.id))];
-      });
-      setSelectedIds(savedRoutes.map((route) => route.id).slice(0, entry.tripType === "roundtrip" ? 1 : MAX_SELECTED));
-    }
+    const restored = savedRoutes.slice(0, entry.tripType === "roundtrip" ? 1 : MAX_SELECTED);
+    const restoredDraft = restored.length ? routeToDraft(restored[0]) : draft;
+    const restoredQueue = restored.length > 1 ? restored : [];
+    const restoredPax = entry.pax || 1;
+    const restoredCabins = entry.cabins || entry.roundTripData?.cashCabins || filters.cabins;
+    const restoredPrograms = entry.programs || entry.roundTripData?.programIdsSearched || filters.programs;
+    setDraft(restoredDraft);
+    setEditingId(null);
+    setQueue(restoredQueue);
+    setQueueNotice(null);
+    setFilters((current) => ({ ...current, cabins: restoredCabins, programs: restoredPrograms }));
+    setLastRun({
+      kind: restoredQueue.length ? "comparison" : "history",
+      trips: restored,
+      cabins: restoredCabins,
+      programs: restoredPrograms,
+      pax: restoredPax,
+      signature: searchSignature({ trip: restoredDraft, cabins: restoredCabins, programs: restoredPrograms, pax: restoredPax }),
+      queueSignature: restoredQueue.length ? queueSignature(restoredQueue) : null,
+    });
     setResults(entry.results);
     const savedRoundTrip = entry.tripType === "roundtrip" ? entry.roundTripData || null : null;
     setRoundTripData(savedRoundTrip);
@@ -551,10 +706,44 @@ export default function App() {
       });
     }
     setSearchedAt(entry.ts);
-    setPax(entry.pax || 1);
+    setPax(restoredPax);
     setSearched(true);
     setError("");
     setActiveTab("rewards");
+  }
+
+  function toggleDemo() {
+    requestScope.abort();
+    setRequestScope(new AbortController());
+    clearResults();
+    setCashAutoResults(null);
+    setSerpUsage({ available: false });
+    setShowPresets(false);
+    clearFormFeedback();
+    setCppLibraryError("");
+    if (!isDemo) {
+      liveForm.current = { draft, queue, queueNotice, editingId, filters, pax, recommendationPrefs };
+      setDraft(newDraft());
+      setQueue([]);
+      setQueueNotice(null);
+      setEditingId(null);
+      setFilters({ ...DEFAULT_UI_FILTERS });
+      setPax(1);
+      setRecommendationPrefs({ ...DEFAULT_RECOMMENDATION_PREFS });
+      setDemoRoutes(DEMO_ROUTES);
+      setDemoFxRates({});
+      setDemoCppLibrary(null);
+    } else {
+      const previous = liveForm.current;
+      setDraft(previous?.draft || newDraft());
+      setQueue(previous?.queue || []);
+      setQueueNotice(previous?.queueNotice || null);
+      setEditingId(previous?.editingId || null);
+      setFilters(previous?.filters || { ...DEFAULT_UI_FILTERS });
+      setPax(previous?.pax || 1);
+      setRecommendationPrefs(previous?.recommendationPrefs || { ...DEFAULT_RECOMMENDATION_PREFS });
+    }
+    setSettings((current) => ({ ...current, dataMode: isDemo ? "live" : "demo" }));
   }
 
   return (
@@ -564,12 +753,12 @@ export default function App() {
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-3 px-4 py-3">
           <h1 className="flex items-baseline gap-2 font-data text-lg font-bold tracking-[0.2em]">
             <span>POINTS<span className="text-magenta">BOARD</span></span>
-            <span className="rounded border border-line bg-card px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-ink-soft">v11.4.7</span>
+            <span className="rounded border border-line bg-card px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-ink-soft">v11.5.1</span>
           </h1>
           <p className="hidden text-xs text-ink-soft sm:block">
             award space · taxes · cash fares · cents per point
           </p>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
             {settings.dataMode === "live" && (() => {
               const state = quotaState(serpUsage);
               const percent = quotaPercent(serpUsage);
@@ -583,7 +772,7 @@ export default function App() {
               return (
                 <button
                   type="button"
-                  onClick={refreshSerpUsage}
+                  onClick={() => void refreshSerpUsage()}
                   title={serpUsage.planRenewalDate ? `Renews ${serpUsage.planRenewalDate}` : "Refresh SerpApi usage"}
                   className={`rounded-full border-2 px-3.5 py-1.5 font-data text-[12px] font-bold shadow-sm ${stateClass}`}
                 >
@@ -596,11 +785,7 @@ export default function App() {
             </span>
             <label className="flex items-center gap-2 rounded-full border border-line bg-card px-2 py-1 font-data text-[10px] font-semibold uppercase tracking-wider">
               <span>Demo data</span>
-              <input type="checkbox" checked={settings.dataMode === "demo"} onChange={(e) => {
-                const dataMode = e.target.checked ? "demo" : "live";
-                setSettings((x) => ({ ...x, dataMode })); clearResults();
-                if (dataMode === "demo") { setRoutes(DEMO_ROUTES); setSelectedIds(DEMO_ROUTES.slice(0,3).map((r)=>r.id)); }
-              }} aria-label="Toggle demo data mode"/>
+              <input type="checkbox" checked={isDemo} onChange={toggleDemo} aria-label="Toggle demo data mode"/>
             </label>
             <button type="button" onClick={() => setShowDataNote((v) => !v)} className="rounded-full border border-line bg-card px-2 py-1 font-data text-[10px] uppercase">Mode details</button>
             <button
@@ -670,26 +855,57 @@ export default function App() {
         )}
       </header>
 
+      {/* ── Search form: the primary, one-click path ── */}
+      <div id="search-form-anchor" />
+      <SearchForm
+        draft={draft}
+        onDraftChange={updateDraft}
+        filters={filters}
+        onFiltersChange={setFilters}
+        pax={pax}
+        onPaxChange={setPax}
+        editingFavorite={editingFavorite}
+        onSearch={searchFromForm}
+        onSaveFavorite={saveFavorite}
+        onCancelEdit={cancelEdit}
+        onBrowsePresets={() => setShowPresets(true)}
+        onAddToComparison={addDraftToComparison}
+        loading={loading}
+        demo={isDemo}
+        errors={formErrors}
+        searchError={error}
+        notice={formNotice}
+        queueCount={queue.length}
+        serpExhausted={Boolean(serpUsage.exhausted)}
+      />
+      {showPresets && <PresetPicker onPick={pickPreset} onClose={() => setShowPresets(false)} />}
+
       {/* ── Main grid ── */}
       <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-5 px-4 py-5 lg:grid-cols-[320px_minmax(0,1fr)]">
-        <aside className="flex flex-col gap-5">
+        <aside className="order-2 flex flex-col gap-5 lg:order-1">
           <RouteManager
-            routes={routes}
-            selectedIds={selectedIds}
-            onToggleSelect={toggleSelect}
-            onUpdateRoute={updateRoute}
-            onUpdateNearby={updateNearby}
-            onReverse={reverseRoute}
+            routes={favorites}
+            demo={isDemo}
+            editingId={editingId}
+            queue={queue}
+            queueNotice={queueNotice}
+            loading={loading}
+            onRun={runFavorite}
+            onEdit={editFavorite}
             onDelete={deleteRoute}
-            onAdd={addRoute}
-            onResetDefaults={resetDefaults}
+            onTogglePin={togglePin}
+            onAddToCompare={addFavoriteToComparison}
+            onRemoveFromCompare={removeFromComparison}
+            onRunComparison={runComparison}
+            onClearComparison={clearComparison}
+            onUndoQueue={undoQueueSwitch}
+            onDismissQueueNotice={() => setQueueNotice(null)}
           />
-          <FilterSidebar filters={filters} onChange={setFilters} />
         </aside>
 
-        <section aria-label="Search results">
+        <section aria-label="Search results" className="order-1 min-w-0 lg:order-2">
           {/* ── Tabs: Reward Results ↔ Cash Fares ── */}
-          <div className="mb-3 flex gap-1 border-b-2 border-line" role="tablist">
+          <div className="mb-3 flex flex-wrap gap-1 border-b-2 border-line" role="tablist">
             {[
               ["rewards", "Recommendations + Results"],
               ["sameFlight", "Exact Same Flight"],
@@ -727,69 +943,71 @@ export default function App() {
             fxRates={fxRates}
             onChange={setFxRates}
           />
-          <CppReferencePanel library={cppLibrary} error={cppLibraryError} onApply={applyCppOverride} onReset={resetCppOverride} />
+          <CppReferencePanel library={displayCppLibrary} error={cppLibraryError} onApply={applyCppOverride} onReset={resetCppOverride} />
 
           <div hidden={activeTab !== "cash"}>
             <div className={activeTab === "cash" ? "rounded-b-md border border-deal bg-deal-soft/40 p-3" : ""}>
-              <CashFares proxyBase={settings.proxyBase} prefill={cashPrefill} autoResults={cashAutoResults} cashSearchSuspended={settings.dataMode === "live" && serpUsage.exhausted} renewalDate={serpUsage.planRenewalDate} />
+              <CashFares key={isDemo ? "demo" : "live"} proxyBase={settings.proxyBase} requestSignal={requestScope.signal} prefill={cashPrefill} autoResults={isDemo ? null : cashAutoResults} cashSearchSuspended={settings.dataMode === "live" && serpUsage.exhausted} renewalDate={serpUsage.planRenewalDate} demoMode={isDemo} />
             </div>
           </div>
 
           <div hidden={!["rewards", "sameFlight"].includes(activeTab)}>
             <div className={activeTab === "rewards" ? "rounded-b-md border border-magenta bg-magenta/5 p-3" : activeTab === "sameFlight" ? "rounded-b-md border border-warn bg-warn/5 p-3" : ""}>
-          <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded border border-ink bg-paper-deep p-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-data">
-              {selectedRoutes.length > 0 ? (
-                selectedRoutes.map((r) => (
-                  <span key={r.id} className="whitespace-nowrap">
-                    <span className="text-lg font-bold">{r.origin}</span>
-                    <span aria-hidden="true" className="mx-1 text-ink-soft">{r.tripType === "roundtrip" ? "⇄" : "→"}</span>
-                    <span className="text-lg font-bold">{r.destination}</span>
-                    <span className="ml-1.5 text-xs text-ink-soft">
-                      {r.date}{r.tripType === "roundtrip" && r.returnDate ? ` to ${r.returnDate}` : ""}
-                      {(r.flex || 0) > 0 && <span className="text-magenta"> {r.tripType === "roundtrip" ? "shift " : ""}±{r.flex}d</span>}
-                      {r.tripType === "roundtrip" && <span className="ml-1 rounded border border-magenta px-1 py-0.5 text-[9px] font-bold uppercase text-magenta">selected reward cabins → cash CPP</span>}
+          <div className="mb-3 rounded border border-ink bg-paper-deep p-3" data-testid="results-header">
+            {selectedRoutes.length > 0 && (searched || loading) ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="ran-label">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.15em] text-ink-soft">Results for</span>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-data">
+                  {selectedRoutes.map((r) => (
+                    <span key={r.id} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                      <span className="whitespace-nowrap text-lg font-bold">{r.origin}<span aria-hidden="true" className="mx-1 text-ink-soft">{r.tripType === "roundtrip" ? "⇄" : "→"}</span>{r.destination}</span>
+                      <span className="text-xs text-ink-soft">
+                        {r.date}{r.tripType === "roundtrip" && r.returnDate ? ` to ${r.returnDate}` : ""}
+                        {(r.flex || 0) > 0 && <span className="text-magenta"> {r.tripType === "roundtrip" ? "shift " : ""}±{r.flex}d</span>}
+                        {(r.nearbyOrigin || r.nearbyDestination) && <span className="text-deal"> +nearby</span>}
+                      </span>
+                      {r.tripType === "roundtrip" && <span className="rounded border border-magenta px-1 py-0.5 text-[9px] font-bold uppercase text-magenta">selected reward cabins → cash CPP</span>}
                     </span>
+                  ))}
+                </div>
+                <span className="font-data text-[11px] text-ink-soft">
+                  {cabinSummary(lastRun?.cabins || filters.cabins)} · {(lastRun?.pax || pax)} passenger{(lastRun?.pax || pax) === 1 ? "" : "s"}{isDemo ? " · demo data" : ""}
+                  {searchedAt ? ` · ${new Date(searchedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}` : ""}
+                </span>
+                {resultsArePrevious && (
+                  <span role="status" data-testid="previous-results-flag" className="flex flex-wrap items-center gap-2 rounded border border-warn bg-warn/15 px-2 py-1 text-[11px] font-semibold text-warn">
+                    {loading ? "Previous results — a new search is running." : "Previous results — search inputs changed."}
+                    <button type="button" onClick={searchFromForm} disabled={loading || !draftValid} className="rounded bg-magenta px-2 py-0.5 text-[11px] font-bold text-white disabled:opacity-40">Search the form now</button>
                   </span>
-                ))
-              ) : (
-                <p className="text-sm text-ink-soft" style={{ fontFamily: "inherit" }}>
-                  Check up to {MAX_SELECTED} saved routes to search.
-                </p>
-              )}
-            </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-sm text-ink-soft">{loading ? "Searching award flights…" : <>Enter a trip above and press <span className="font-semibold text-ink">Search award flights</span>.</>}</p>
+            )}
 
             {selectedRoutes.length > 0 && routeExpansion.routes.length !== selectedRoutes.length && (
-              <div className="w-full rounded border border-deal bg-deal-soft px-2 py-1 text-[11px] text-deal">
-                Nearby-airport expansion: {selectedRoutes.length} saved route{selectedRoutes.length === 1 ? "" : "s"} → {routeExpansion.routes.length} bounded route combination{routeExpansion.routes.length === 1 ? "" : "s"}{routeExpansion.truncated ? " (capped to protect API quota)" : ""}.
+              <div className="mt-2 w-full rounded border border-deal bg-deal-soft px-2 py-1 text-[11px] text-deal">
+                Nearby-airport expansion: {selectedRoutes.length} route{selectedRoutes.length === 1 ? "" : "s"} → {routeExpansion.routes.length} bounded route combination{routeExpansion.routes.length === 1 ? "" : "s"}{routeExpansion.truncated ? " (capped to protect API quota)" : ""}.
               </div>
             )}
             {roundTripRoute && (
-              <div className="w-full rounded border border-magenta bg-magenta/5 px-2 py-1 text-[11px] text-ink">
+              <div className="mt-2 w-full rounded border border-magenta bg-magenta/5 px-2 py-1 text-[11px] text-ink">
                 Round-trip mode will evaluate {routeExpansion.routes.length * roundTripPairs.length} route/date-pair scenario{routeExpansion.routes.length * roundTripPairs.length === 1 ? "" : "s"}. Dates shift together, cash flexibility is capped at ±3 days, and cash pricing is requested only for selected reward cabins that have award space in both directions.
               </div>
             )}
+            {!isDemo && serpUsage.exhausted && (
+              <div role="status" className="mt-2 w-full rounded border border-red-900 bg-red-100 px-2 py-1 text-[11px] font-semibold text-red-900">
+                Cash pricing is unavailable this cycle (SerpApi limit reached). Award results are still live; cash fares, realized CPP, and cash savings show as unavailable.
+              </div>
+            )}
 
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5 text-xs">
-                Passengers
-                <input
-                  type="number"
-                  min={1}
-                  max={9}
-                  value={pax}
-                  onChange={(e) => setPax(Math.max(1, Math.min(9, Number(e.target.value) || 1)))}
-                  aria-label="Number of passengers (award seats required)"
-                  className="w-14 rounded border border-line bg-card px-1.5 py-1 text-center font-data text-xs"
-                />
-              </label>
-
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               {settings.dataMode === "live" && history.length > 0 && (
                 <select
                   value=""
                   onChange={(e) => e.target.value && loadHistory(e.target.value)}
                   aria-label="Load a saved recommendation search"
-                  className="max-w-44 rounded border border-line bg-card px-1.5 py-1.5 text-xs"
+                  className="max-w-52 rounded border border-line bg-card px-1.5 py-1.5 text-xs"
                 >
                   <option value="">Saved searches ({history.length})</option>
                   {history.map((h) => (
@@ -799,36 +1017,23 @@ export default function App() {
                   ))}
                 </select>
               )}
-
               <button
                 type="button"
                 onClick={clearResults}
                 disabled={!searched && results.length === 0}
-                className="rounded border border-ink bg-ink px-3 py-2 text-sm font-semibold text-paper hover:bg-magenta-deep hover:text-white disabled:opacity-40"
-                title="Clear the search results only (selected routes stay)"
+                className="rounded border border-ink bg-ink px-3 py-1.5 text-xs font-semibold text-paper hover:bg-magenta-deep hover:text-white disabled:opacity-40"
+                title="Clear the search results only (the form, favorites and comparison stay)"
               >
                 Clear results
               </button>
               <button
                 type="button"
                 onClick={clearAll}
-                disabled={!searched && results.length === 0 && selectedRoutes.length === 0}
-                className="rounded border border-ink bg-ink px-3 py-2 text-sm font-semibold text-paper hover:bg-magenta-deep hover:text-white disabled:opacity-40"
-                title="Clear the search results AND unselect all routes"
+                disabled={!searched && results.length === 0 && queue.length === 0}
+                className="rounded border border-ink bg-ink px-3 py-1.5 text-xs font-semibold text-paper hover:bg-magenta-deep hover:text-white disabled:opacity-40"
+                title="Clear the search results AND the comparison batch (the form and favorites stay)"
               >
                 Clear all
-              </button>
-              <button
-                type="button"
-                onClick={runSearch}
-                disabled={selectedRoutes.length === 0 || loading}
-                className="rounded bg-magenta px-4 py-2 text-sm font-semibold text-white hover:bg-magenta-deep disabled:opacity-40"
-              >
-                {loading
-                  ? "Searching…"
-                  : roundTripRoute
-                    ? `Search round trip (${routeExpansion.routes.length * roundTripPairs.length} pair${routeExpansion.routes.length * roundTripPairs.length === 1 ? "" : "s"})`
-                    : `Search award space${routeExpansion.routes.length > 1 ? ` (${routeExpansion.routes.length} route combinations)` : ""}`}
               </button>
             </div>
           </div>
@@ -850,7 +1055,7 @@ export default function App() {
 
           {activeTab === "rewards" ? (
             roundTripRoute ? (
-              <RoundTripResults data={displayedRoundTripData} loading={loading} error={error} searched={searched} searchedAt={searchedAt} selectedPrograms={filters.programs} filters={effectiveFilters} />
+              <RoundTripResults data={displayedRoundTripData} loading={loading && !lastRun} error={lastRun && !isDemo ? "" : error} searched={searched} searchedAt={searchedAt} selectedPrograms={filters.programs} filters={effectiveFilters} />
             ) : (
               <>
                 <RecommendationPanel
@@ -858,27 +1063,27 @@ export default function App() {
                   prefs={recommendationPrefs}
                   onPrefsChange={setRecommendationPrefs}
                   dataMode={settings.dataMode || "live"}
-                  cppLibrary={cppLibrary}
+                  cppLibrary={displayCppLibrary}
                   cppLibraryError={cppLibraryError}
                   fxRates={fxRates}
                   searchedAt={searchedAt}
-                  pax={pax}
+                  pax={resultPax}
                 />
                 <FlightResults
                   results={filtered}
                   total={results.length}
-                  loading={loading}
-                  error={error}
+                  loading={loading && !lastRun}
+                  error={lastRun && !isDemo ? "" : error}
                   searched={searched}
                   routes={selectedRoutes}
-                  pax={pax}
+                  pax={resultPax}
                   searchedAt={searchedAt}
                   dataMode={settings.dataMode || "live"}
                 />
               </>
             )
           ) : (
-            <SameFlightView results={filtered} pax={pax} dataMode={settings.dataMode || "live"} />
+            <SameFlightView results={filtered} pax={resultPax} dataMode={settings.dataMode || "live"} />
           )}
           </div>
           </div>
@@ -886,7 +1091,7 @@ export default function App() {
       </main>
 
       <footer className="mx-auto max-w-[1440px] px-4 pb-6 text-[11px] text-ink-soft">
-        Award data © seats.aero. Live mode never creates a synthetic cash fare. CPP uses an exact cash itinerary when flight numbers match; otherwise it is labeled as a probable schedule match, same-airline benchmark, or route/cabin benchmark. When no live fare is available, cash fare, CPP, and cash-based savings remain unavailable. CPP = ((cash fare − taxes and fees) ÷ points) × 100. <span className="font-data font-semibold text-magenta">build v11.4.7 · quota status bands + 100% cash suspension + larger redemption/CPP + aircraft/fare class</span>
+        Award data © seats.aero. Live mode never creates a synthetic cash fare. CPP uses an exact cash itinerary when flight numbers match; otherwise it is labeled as a probable schedule match, same-airline benchmark, or route/cabin benchmark. When no live fare is available, cash fare, CPP, and cash-based savings remain unavailable. CPP = ((cash fare − taxes and fees) ÷ points) × 100. <span className="font-data font-semibold text-magenta">build v11.5.1</span>
       </footer>
     </div>
   );

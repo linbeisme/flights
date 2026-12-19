@@ -47,10 +47,10 @@ export function roundTripDatePairs(departDate, returnDate, flex = 0) {
   });
 }
 
-export async function searchRoundTripAwardScenario({ proxyBase = "", origin, destination, outboundDate, returnDate, programIds }) {
+export async function searchRoundTripAwardScenario({ proxyBase = "", origin, destination, outboundDate, returnDate, programIds, signal }) {
   const [outboundBundle, returnBundle] = await Promise.all([
-    searchAwardsOnly({ proxyBase, origin, destination, date: outboundDate, programIds, flex: 0 }),
-    searchAwardsOnly({ proxyBase, origin: destination, destination: origin, date: returnDate, programIds, flex: 0 }),
+    searchAwardsOnly({ proxyBase, origin, destination, date: outboundDate, programIds, flex: 0, signal }),
+    searchAwardsOnly({ proxyBase, origin: destination, destination: origin, date: returnDate, programIds, flex: 0, signal }),
   ]);
   return {
     outbound: outboundBundle.awards || [],
@@ -58,11 +58,12 @@ export async function searchRoundTripAwardScenario({ proxyBase = "", origin, des
   };
 }
 
-async function fetchJson(url, timeoutMs = 90000) {
+async function fetchJson(url, timeoutMs = 90000, signal) {
+  signal?.throwIfAborted();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
     if (!response.ok) {
       const body = await response.text().catch(() => "");
       throw new Error(`HTTP ${response.status}${body ? `: ${body.slice(0, 180)}` : ""}`);
@@ -73,7 +74,7 @@ async function fetchJson(url, timeoutMs = 90000) {
   }
 }
 
-export async function searchRoundTripCashFares({ proxyBase = "", origin, destination, departDate, returnDate, flex = 0, cabin = "economy", adults = 1, datePairs = null, maxProviderRequests = 3 }) {
+export async function searchRoundTripCashFares({ proxyBase = "", origin, destination, departDate, returnDate, flex = 0, cabin = "economy", adults = 1, datePairs = null, maxProviderRequests = 3, signal }) {
   if (!VALID_CABINS.has(cabin)) throw new Error("Round-trip cash fare requires one valid cabin.");
   const base = (proxyBase || "").replace(/\/$/, "");
   const pairs = Array.isArray(datePairs) && datePairs.length ? datePairs : roundTripDatePairs(departDate, returnDate, flex);
@@ -94,7 +95,7 @@ export async function searchRoundTripCashFares({ proxyBase = "", origin, destina
           list: "1",
           maxProviderRequests: String(Math.max(2, Math.min(3, Number(maxProviderRequests) || 3))),
         });
-        const data = await fetchJson(`${base}/api/cashfare?${params}`, 90000);
+        const data = await fetchJson(`${base}/api/cashfare?${params}`, 90000, signal);
         if (data.source !== "serpapi") continue;
         for (const [rowIndex, row] of (data.flights || []).entries()) {
           output.push({

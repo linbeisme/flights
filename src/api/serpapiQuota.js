@@ -1,8 +1,9 @@
-async function fetchJson(url, timeoutMs = 15000) {
+async function fetchJson(url, timeoutMs = 15000, signal) {
+  signal?.throwIfAborted();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json();
   } finally {
@@ -10,10 +11,10 @@ async function fetchJson(url, timeoutMs = 15000) {
   }
 }
 
-export async function getSerpApiUsage(proxyBase = "") {
+export async function getSerpApiUsage(proxyBase = "", signal) {
   const base = (proxyBase || "").replace(/\/$/, "");
   try {
-    return await fetchJson(`${base}/api/serpapi-usage`);
+    return await fetchJson(`${base}/api/serpapi-usage`, 15000, signal);
   } catch (error) {
     return { available: false, reason: error.message || "SerpApi usage unavailable" };
   }

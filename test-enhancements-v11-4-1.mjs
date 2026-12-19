@@ -25,7 +25,8 @@ assert.match(cash, /Saved searches/);
 assert.match(cash, /returnDate: savedReturnDate/);
 
 assert.match(app, /Saved searches \(\{history\.length\}\)/);
-assert.match(app, /setSelectedIds\(savedRoutes/);
+assert.match(app, /setLastRun\(\{\s*kind: restoredQueue\.length \? "comparison" : "history"/);
+assert.doesNotMatch(app, /setRoutes\(\(current\) => \{\s*const savedIds/, "history restore must not write into favorites");
 assert.match(app, /savedRoundTrip\?\.cashRows/);
 assert.match(app, /restoreOnly: true/);
 
@@ -44,8 +45,8 @@ assert.match(app, /useState\("rewards"\)/);
 assert.ok(fs.existsSync("public/red-airplane-favicon.png"));
 assert.match(html, /red-airplane-favicon\.png/);
 assert.doesNotMatch(html, /✈|✈️/);
-assert.match(html, /PointsBoard v11\.4\.7/);
+assert.match(html, /PointsBoard v11\.5\.1/);
 assert.match(cash, /multiple cabins allowed/);
-assert.match(cash, /searchRoundTripCashFares\(\{ proxyBase, origin: o, destination: d, departDate: date, returnDate, flex: dateFlex, cabin, adults: 1 \}\)/);
+assert.match(cash, /searchRoundTripCashFares\(\{ proxyBase, origin: o, destination: d, departDate: date, returnDate, flex: dateFlex, cabin, adults: 1, signal \}\)/);
 
 console.log("✓ v11.4.7 UI synchronization, 1,000-airport catalog, round-trip savings, uploaded-airplane favicon, dynamic program re-filtering, split-program CPP, and multi-cabin cash-fare checks passed");

@@ -1,10 +1,6 @@
-import { useEffect, useState } from "react";
-import { AIRPORTS, CABINS, FLEX_OPTIONS, normalizeAirportInput } from "../data/defaults.js";
-import { nearbyPreview } from "../api/nearbyAirports.js";
-
-const AIRPORT_OPTIONS = Object.entries(AIRPORTS)
-  .map(([code, airport]) => ({ code, label: `${code} — ${airport.name}` }))
-  .sort((left, right) => left.code.localeCompare(right.code));
+import { useMemo, useState } from "react";
+import { AIRPORTS } from "../data/defaults.js";
+import { MAX_COMPARE, describeScope, filterFavorites, formatTripLabel, shortlistFavorites, validateTrip } from "../api/searchFlow.js";
 
 export const MAX_SELECTED = 5;
 
@@ -16,212 +12,129 @@ export function sortSavedRoutes(routes = []) {
     String(left.date || "").localeCompare(String(right.date || ""))
   );
 }
-const ROUND_TRIP_FLEX_OPTIONS = FLEX_OPTIONS.filter((option) => Number(option.value) <= 3);
 
-function NearbyControls({ route, onNearbyChange }) {
-  const preview = nearbyPreview(route);
-  const enabled = route.nearbyOrigin || route.nearbyDestination;
-  return (
-    <div className="border-t border-line/60 px-2 py-1.5">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <label className="flex items-center gap-1.5 text-[11px] text-ink-soft">
-          <input type="checkbox" checked={Boolean(route.nearbyOrigin)} onChange={(event) => onNearbyChange({ nearbyOrigin: event.target.checked })} className="accent-magenta" />
-          Nearby origin
-        </label>
-        <label className="flex items-center gap-1.5 text-[11px] text-ink-soft">
-          <input type="checkbox" checked={Boolean(route.nearbyDestination)} onChange={(event) => onNearbyChange({ nearbyDestination: event.target.checked })} className="accent-magenta" />
-          Nearby destination
-        </label>
-        <label className="ml-auto flex items-center gap-1 text-[10px] uppercase tracking-wider text-ink-soft">
-          Radius
-          <select value={route.nearbyRadiusMiles || 50} onChange={(event) => onNearbyChange({ nearbyRadiusMiles: Number(event.target.value) })} disabled={!enabled} className="rounded border border-line bg-card px-1 py-0.5 font-data text-[11px] normal-case disabled:opacity-40">
-            <option value={25}>25 mi</option><option value={50}>50 mi</option><option value={100}>100 mi</option>
-          </select>
-        </label>
-      </div>
-      {enabled && (
-        <div className="mt-1 rounded border border-line bg-paper-deep px-2 py-1 text-[10px] text-ink-soft">
-          <p><span className="font-semibold text-ink">Origins:</span> {preview.origins.join(", ")} · <span className="font-semibold text-ink">Destinations:</span> {preview.destinations.join(", ")}</p>
-          <p>{preview.combinations} route combination{preview.combinations === 1 ? "" : "s"}{preview.truncated ? " (capped for API protection)" : ""}</p>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function RouteStrip({ route, selected, atLimit, onToggle, onRouteChange, onReverse, onDelete, onNearbyChange }) {
+function FavoriteRow({ route, demo, editing, inCompare, loading, onRun, onEdit, onDelete, onTogglePin, onAddToCompare }) {
+  const check = validateTrip(route, { live: !demo });
   const name = (code) => AIRPORTS[code]?.name || code;
-  const disabled = !selected && atLimit && route.tripType !== "roundtrip";
   const isRoundTrip = route.tripType === "roundtrip";
-  const flexOptions = isRoundTrip ? ROUND_TRIP_FLEX_OPTIONS : FLEX_OPTIONS;
   return (
-    <li className={`rounded border transition-colors ${selected ? "border-magenta bg-card shadow-sm" : "border-line bg-paper hover:bg-card"}`}>
-      <div className="flex items-center gap-2 p-2">
-        <input type="checkbox" checked={selected} disabled={disabled} onChange={onToggle} className="accent-magenta" aria-label={`Select ${route.origin} to ${route.destination} for search`} title={disabled ? `Up to ${MAX_SELECTED} routes at a time` : "Include in search"} />
-        <button type="button" onClick={onToggle} disabled={disabled} className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-50" title={`${name(route.origin)} to ${name(route.destination)}`}>
-          <span className="font-data text-sm font-semibold tracking-wide">{route.origin}</span>
-          <span aria-hidden="true" className="text-ink-soft">{isRoundTrip ? "⇄" : "→"}</span>
-          <span className="font-data text-sm font-semibold tracking-wide">{route.destination}</span>
-          {isRoundTrip && <span className="rounded border border-magenta bg-magenta/10 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-magenta">Round trip</span>}
-        </button>
-        <button type="button" onClick={onReverse} className="rounded border border-line px-1.5 py-0.5 font-data text-xs text-ink-soft hover:border-magenta hover:text-magenta" title="Reverse route (swap origin and destination)" aria-label={`Reverse route ${route.origin} to ${route.destination}`}>⇄</button>
-        <button type="button" onClick={onDelete} className="rounded px-1 font-data text-xs text-ink-soft hover:text-magenta" title="Delete route" aria-label={`Delete route ${route.origin} to ${route.destination}`}>✕</button>
+    <li className={`rounded border p-2 ${editing ? "border-warn bg-warn/10" : "border-line bg-card"}`} data-favorite={route.id}>
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1" title={`${name(route.origin)} to ${name(route.destination)}`}>
+          <p className="flex flex-wrap items-center gap-1.5 font-data text-sm font-semibold tracking-wide">
+            <span>{route.origin}</span>
+            <span aria-hidden="true" className="text-ink-soft">{isRoundTrip ? "⇄" : "→"}</span>
+            <span>{route.destination}</span>
+            {isRoundTrip && <span className="rounded border border-magenta bg-magenta/10 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-magenta">Round trip</span>}
+            {(route.nearbyOrigin || route.nearbyDestination) && <span className="rounded border border-deal px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-deal">nearby</span>}
+            {(route.flex || 0) > 0 && <span className="text-[10px] text-magenta">{isRoundTrip ? "shift " : ""}±{route.flex}d</span>}
+          </p>
+          <p className="font-data text-[11px] text-ink-soft">{route.date || "no date"}{isRoundTrip && route.returnDate ? ` to ${route.returnDate}` : ""}</p>
+        </div>
+        <button type="button" onClick={onTogglePin} aria-pressed={Boolean(route.pinned)} title={route.pinned ? "Unpin from the shortlist" : "Pin to the shortlist"} aria-label={`${route.pinned ? "Unpin" : "Pin"} ${route.origin} to ${route.destination}`} className={`rounded px-1 text-sm ${route.pinned ? "text-magenta" : "text-ink-soft hover:text-magenta"}`}>{route.pinned ? "★" : "☆"}</button>
+        <button type="button" onClick={onDelete} className="rounded px-1 font-data text-xs text-ink-soft hover:text-magenta" title="Delete favorite" aria-label={`Delete favorite ${route.origin} to ${route.destination}`}>✕</button>
       </div>
-      <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 border-t border-line/60 px-2 py-1.5">
-        <label className="text-[11px] uppercase tracking-wider text-ink-soft" htmlFor={`date-${route.id}`}>Depart</label>
-        <input id={`date-${route.id}`} type="date" value={route.date} onChange={(event) => onRouteChange({ date: event.target.value })} className="min-w-0 rounded border border-line bg-card px-2 py-0.5 font-data text-xs" />
-        <select value={route.flex || 0} onChange={(event) => onRouteChange({ flex: Number(event.target.value) })} aria-label={`Date flexibility for ${route.origin} to ${route.destination}`} title={isRoundTrip ? "Shift outbound and return dates together" : "Also search nearby dates"} className={`rounded border px-1 py-0.5 font-data text-xs ${(route.flex || 0) > 0 ? "border-magenta bg-magenta/10 font-semibold" : "border-line bg-card text-ink-soft"}`}>
-          {flexOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
-        {isRoundTrip && (
-          <>
-            <label className="text-[11px] uppercase tracking-wider text-ink-soft" htmlFor={`return-${route.id}`}>Return</label>
-            <input id={`return-${route.id}`} type="date" value={route.returnDate || ""} min={route.date || undefined} onChange={(event) => onRouteChange({ returnDate: event.target.value })} className="min-w-0 rounded border border-line bg-card px-2 py-0.5 font-data text-xs" />
-            <span className="text-[9px] font-semibold uppercase tracking-wider text-ink-soft">shift together</span>
-            <span className="text-[11px] uppercase tracking-wider text-ink-soft">Cash cabins</span>
-            <span className="min-w-0 rounded border border-line bg-card px-2 py-0.5 text-[10px] text-ink-soft">Uses selected reward-cabin filters</span>
-            <span className="text-[9px] font-semibold uppercase tracking-wider text-magenta">quota optimized</span>
-          </>
-        )}
+      {!check.ok && <p className="mt-1 text-[10px] text-magenta">Needs a fix before it can run: {check.errors[0].message} Press Edit.</p>}
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        <button type="button" onClick={onRun} disabled={!check.ok || loading} className="rounded bg-magenta px-2.5 py-1 text-[11px] font-bold text-white hover:bg-magenta-deep disabled:opacity-40" aria-label={`Run ${route.origin} to ${route.destination}`}>Run</button>
+        <button type="button" onClick={onEdit} className="rounded border border-line bg-paper px-2.5 py-1 text-[11px] font-semibold hover:border-ink" aria-label={`Edit ${route.origin} to ${route.destination}`}>Edit</button>
+        <button type="button" onClick={onAddToCompare} disabled={!check.ok || inCompare} className="rounded border border-line bg-paper px-2.5 py-1 text-[11px] font-semibold hover:border-ink disabled:opacity-40" title="Add to the optional comparison batch">{inCompare ? "In comparison" : "+ Compare"}</button>
       </div>
-      <NearbyControls route={route} onNearbyChange={onNearbyChange} />
-      {isRoundTrip && (
-        <p className="border-t border-line/60 bg-magenta/5 px-2 py-1 text-[10px] text-ink-soft">
-          Award availability is assembled from two one-way searches. Cash pricing is requested as a true round-trip fare. Maximum flexibility is ±3 days.
-        </p>
-      )}
     </li>
   );
 }
 
-export default function RouteManager({ routes, selectedIds, onToggleSelect, onUpdateRoute, onUpdateNearby, onReverse, onDelete, onAdd, onResetDefaults }) {
-  const [newOrigin, setNewOrigin] = useState("");
-  const [newDest, setNewDest] = useState("");
-  const [newDate, setNewDate] = useState("");
-  const [newReturnDate, setNewReturnDate] = useState("");
-  const [newTripType, setNewTripType] = useState("oneway");
-  const [newFlex, setNewFlex] = useState(0);
-  const [newCashCabin, setNewCashCabin] = useState("economy");
-  const [newNearbyOrigin, setNewNearbyOrigin] = useState(false);
-  const [newNearbyDestination, setNewNearbyDestination] = useState(false);
-  const [newNearbyRadius, setNewNearbyRadius] = useState(50);
-  const [error, setError] = useState("");
-  const [showSavedRoutes, setShowSavedRoutes] = useState(true);
+function ComparePanel({ queue, notice, loading, onRemove, onRun, onClear, onUndo, onDismiss }) {
+  const scope = useMemo(() => (queue.length ? describeScope(queue) : null), [queue]);
+  const roundTrip = queue.length === 1 && queue[0].tripType === "roundtrip";
+  return (
+    <section aria-labelledby="compare-heading" className="rounded border border-ink bg-paper-deep p-2">
+      <div className="mb-1 flex items-baseline justify-between gap-2">
+        <h2 id="compare-heading" className="text-xs font-semibold uppercase tracking-[0.15em] text-heading">Compare routes <span className="font-normal normal-case tracking-normal text-ink-soft">(optional)</span></h2>
+        <span className="font-data text-[11px] text-ink-soft">{roundTrip ? "1 round trip" : `${queue.length} of ${MAX_COMPARE} one-way`}</span>
+      </div>
+      {notice && (
+        <div role="status" className={`mb-2 flex flex-wrap items-start gap-2 rounded border px-2 py-1.5 text-[11px] ${notice.kind === "full" || notice.kind === "duplicate" ? "border-warn bg-warn/10 text-ink" : "border-deal bg-deal-soft text-ink"}`}>
+          <span className="min-w-0 flex-1">{notice.message}</span>
+          {notice.previous && <button type="button" onClick={onUndo} className="rounded border border-ink bg-card px-1.5 py-0.5 font-semibold">Undo</button>}
+          <button type="button" onClick={onDismiss} className="px-1 text-ink-soft hover:text-ink" aria-label="Dismiss message">✕</button>
+        </div>
+      )}
+      {queue.length === 0 ? (
+        <p className="rounded border border-dashed border-line p-2 text-[11px] text-ink-soft">Optional. Queue up to {MAX_COMPARE} one-way routes or one paired round trip with <em>Add to comparison</em> or a favorite's <em>+ Compare</em>, then search them together. A normal search never needs this.</p>
+      ) : (
+        <ol className="flex flex-col gap-1" data-testid="compare-queue">
+          {queue.map((trip, index) => (
+            <li key={trip.id} className="flex items-center gap-2 rounded border border-line bg-card px-2 py-1">
+              <span className="font-data text-[10px] text-ink-soft">{index + 1}</span>
+              <span className="min-w-0 flex-1 font-data text-[11px]">{formatTripLabel(trip)}</span>
+              <button type="button" onClick={() => onRemove(trip.id)} className="px-1 font-data text-xs text-ink-soft hover:text-magenta" aria-label={`Remove ${trip.origin} to ${trip.destination} from comparison`}>✕</button>
+            </li>
+          ))}
+        </ol>
+      )}
+      {scope && <p className="mt-1.5 text-[10px] text-ink-soft">{scope.roundTrip ? `${scope.scenarios} route/date-pair scenario${scope.scenarios === 1 ? "" : "s"} · paired outbound and return` : `${scope.combinations} provider route combination${scope.combinations === 1 ? "" : "s"}${scope.truncated ? " (capped to protect API quota)" : ""}`}</p>}
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={onRun} disabled={queue.length === 0 || loading} className="flex-1 rounded bg-ink px-2 py-1.5 text-xs font-semibold text-paper hover:bg-magenta-deep disabled:opacity-40">{loading ? "Searching…" : queue.length > 1 ? `Compare ${queue.length} routes` : "Run comparison"}</button>
+        <button type="button" onClick={onClear} disabled={queue.length === 0} className="rounded border border-line bg-card px-2 py-1.5 text-xs font-semibold hover:border-ink disabled:opacity-40">Clear</button>
+      </div>
+    </section>
+  );
+}
+
+export default function RouteManager({ routes, demo, editingId, queue, queueNotice, loading, onRun, onEdit, onDelete, onTogglePin, onAddToCompare, onRemoveFromCompare, onRunComparison, onClearComparison, onUndoQueue, onDismissQueueNotice }) {
+  const [showSavedRoutes, setShowSavedRoutes] = useState(false);
   const [routeTypeFilter, setRouteTypeFilter] = useState("all");
-  const atLimit = selectedIds.length >= MAX_SELECTED;
-  const roundTripSelected = routes.some((route) => selectedIds.includes(route.id) && route.tripType === "roundtrip");
-  const visibleRoutes = routes.filter((route) => routeTypeFilter === "all" || (route.tripType || "oneway") === routeTypeFilter);
+  const [query, setQuery] = useState("");
+  const queuedKeys = useMemo(() => new Set(queue.map((trip) => `${trip.origin}|${trip.destination}|${trip.date}|${trip.returnDate || ""}|${trip.tripType}|${trip.flex || 0}`)), [queue]);
+  const inCompare = (route) => queuedKeys.has(`${route.origin}|${route.destination}|${route.date}|${route.tripType === "roundtrip" ? route.returnDate || "" : ""}|${route.tripType || "oneway"}|${route.flex || 0}`);
+  const shortlist = useMemo(() => shortlistFavorites(routes), [routes]);
+  const visibleRoutes = useMemo(() => filterFavorites(routes, { query, type: routeTypeFilter }), [routes, query, routeTypeFilter]);
   const oneWayCount = routes.filter((route) => (route.tripType || "oneway") === "oneway").length;
   const roundTripCount = routes.filter((route) => route.tripType === "roundtrip").length;
-
-  useEffect(() => {
-    if (newTripType === "roundtrip" && newFlex > 3) setNewFlex(3);
-  }, [newTripType, newFlex]);
-
-  function handleAdd(event) {
-    event.preventDefault();
-    const origin = normalizeAirportInput(newOrigin);
-    const destination = normalizeAirportInput(newDest);
-    if (!origin || !destination) { setError("Enter or pick a 3-letter airport code for both cities (e.g. ONT)."); return; }
-    if (origin === destination) { setError("Origin and destination must differ."); return; }
-    if (!newDate) { setError("Pick a departure date."); return; }
-    if (newTripType === "roundtrip") {
-      if (!newReturnDate) { setError("Pick a return date."); return; }
-      if (Date.parse(`${newReturnDate}T00:00:00Z`) <= Date.parse(`${newDate}T00:00:00Z`)) { setError("Return date must be after the departure date."); return; }
-    }
-    setError("");
-    onAdd({
-      origin,
-      destination,
-      date: newDate,
-      returnDate: newTripType === "roundtrip" ? newReturnDate : null,
-      tripType: newTripType,
-      cashCabin: newCashCabin,
-      flex: newTripType === "roundtrip" ? Math.min(3, newFlex) : newFlex,
-      nearbyOrigin: newNearbyOrigin,
-      nearbyDestination: newNearbyDestination,
-      nearbyRadiusMiles: newNearbyRadius,
-    });
-    setNewOrigin("");
-    setNewDest("");
-  }
-
-  const flexOptions = newTripType === "roundtrip" ? ROUND_TRIP_FLEX_OPTIONS : FLEX_OPTIONS;
+  const rowProps = (route) => ({
+    route, demo, loading, editing: route.id === editingId, inCompare: inCompare(route),
+    onRun: () => onRun(route), onEdit: () => onEdit(route), onDelete: () => onDelete(route.id),
+    onTogglePin: () => onTogglePin(route.id), onAddToCompare: () => onAddToCompare(route),
+  });
 
   return (
-    <section aria-labelledby="routes-heading">
-      <form onSubmit={handleAdd} className="mb-3 rounded border border-line bg-paper-deep p-2">
-        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-heading">Add a route</p>
-        <div className="mb-2 grid grid-cols-2 gap-1 rounded border border-line bg-card p-1" role="group" aria-label="Trip type">
-          {[['oneway', 'One way'], ['roundtrip', 'Round trip']].map(([id, label]) => (
-            <button key={id} type="button" onClick={() => setNewTripType(id)} aria-pressed={newTripType === id} className={`rounded px-2 py-1.5 text-xs font-semibold ${newTripType === id ? "bg-ink text-paper" : "text-ink-soft hover:bg-paper-deep"}`}>{label}</button>
-          ))}
+    <div className="flex flex-col gap-4">
+      <section aria-labelledby="routes-heading">
+        <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="routes-heading" className="text-xs font-semibold uppercase tracking-[0.15em] text-heading">Favorites{demo ? " · demo" : ""}</h2>
+          <span className="text-[11px] text-ink-soft">{routes.length} saved route{routes.length === 1 ? "" : "s"}</span>
         </div>
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-1.5">
-            <input value={newOrigin} onChange={(event) => setNewOrigin(event.target.value)} list="pb-airports" placeholder="From — e.g. LAX" aria-label="Departing city" className="min-w-0 flex-1 rounded border border-line bg-card px-1.5 py-1.5 font-data text-xs uppercase" />
-            <span aria-hidden="true" className="text-ink-soft">{newTripType === "roundtrip" ? "⇄" : "→"}</span>
-            <input value={newDest} onChange={(event) => setNewDest(event.target.value)} list="pb-airports" placeholder="To — e.g. LHR" aria-label="Destination city" className="min-w-0 flex-1 rounded border border-line bg-card px-1.5 py-1.5 font-data text-xs uppercase" />
-            <datalist id="pb-airports">{AIRPORT_OPTIONS.map((airport) => <option key={airport.code} value={airport.code}>{airport.label}</option>)}</datalist>
-          </div>
-          <label className="grid grid-cols-[70px_1fr] items-center gap-2 text-[11px] uppercase tracking-wider text-ink-soft">Depart<input type="date" value={newDate} onChange={(event) => setNewDate(event.target.value)} aria-label="Departure date" className="w-full rounded border border-line bg-card px-1.5 py-1 font-data text-xs text-ink" /></label>
-          {newTripType === "roundtrip" && <label className="grid grid-cols-[70px_1fr] items-center gap-2 text-[11px] uppercase tracking-wider text-ink-soft">Return<input type="date" value={newReturnDate} min={newDate || undefined} onChange={(event) => setNewReturnDate(event.target.value)} aria-label="Return date" className="w-full rounded border border-line bg-card px-1.5 py-1 font-data text-xs text-ink" /></label>}
-        </div>
-        <div className="mt-1.5 flex items-center gap-2">
-          <label className="text-[11px] text-ink-soft" htmlFor="new-route-flex">Date flexibility</label>
-          <select id="new-route-flex" value={newFlex} onChange={(event) => setNewFlex(Number(event.target.value))} className="flex-1 rounded border border-line bg-card px-1.5 py-1 font-data text-xs">{flexOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
-        </div>
-        {newTripType === "roundtrip" && (
-          <p className="mt-1.5 rounded border border-line bg-card px-2 py-1 text-[10px] text-ink-soft">Round-trip cash pricing follows the reward-cabin filters selected for the search. Only cabins with award space in both directions are sent to SerpApi.</p>
+        {routes.length === 0 ? (
+          <p className="rounded border border-dashed border-line p-3 text-[11px] text-ink-soft">No favorites yet. Search first, then use <em>Save as favorite</em> if you'll want that trip again. Saving is always optional.</p>
+        ) : (
+          <>
+            <p className="mb-1.5 text-[10px] text-ink-soft">Shortlist: pinned, then most recently run. <strong>Run</strong> searches it in one click; <strong>Edit</strong> loads it into the form as a draft.</p>
+            <ul className="flex flex-col gap-1.5" data-testid="favorite-shortlist">
+              {shortlist.map((route) => <FavoriteRow key={route.id} {...rowProps(route)} />)}
+            </ul>
+            {routes.length > shortlist.length && (
+              <button type="button" onClick={() => setShowSavedRoutes((value) => !value)} className="mt-2 w-full rounded border border-line bg-card px-2 py-1.5 text-[11px] font-semibold hover:border-magenta hover:text-magenta" aria-expanded={showSavedRoutes} aria-controls="saved-routes-list">{showSavedRoutes ? "Hide routes" : `Show routes (${routes.length})`}</button>
+            )}
+            {showSavedRoutes && (
+              <div id="saved-routes-list" className="mt-2">
+                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search favorites — code, city, date" aria-label="Search favorites" className="mb-2 w-full rounded border border-line bg-card px-2 py-1.5 text-xs focus:border-magenta focus:outline-none" />
+                <div className="mb-2 grid grid-cols-3 gap-1 rounded border border-line bg-paper-deep p-1" role="group" aria-label="Filter favorites by trip type">
+                  {[["all", `All (${routes.length})`], ["oneway", `One way (${oneWayCount})`], ["roundtrip", `Round trip (${roundTripCount})`]].map(([id, label]) => (
+                    <button key={id} type="button" onClick={() => setRouteTypeFilter(id)} aria-pressed={routeTypeFilter === id} className={`rounded px-1.5 py-1 text-[10px] font-semibold ${routeTypeFilter === id ? "bg-ink text-paper" : "bg-card text-ink-soft hover:text-ink"}`}>{label}</button>
+                  ))}
+                </div>
+                <ul className="flex max-h-[44vh] flex-col gap-1.5 overflow-y-auto pr-1">
+                  {visibleRoutes.map((route) => <FavoriteRow key={route.id} {...rowProps(route)} />)}
+                  {visibleRoutes.length === 0 && <li className="rounded border border-dashed border-line p-3 text-xs text-ink-soft">No favorites match.</li>}
+                </ul>
+              </div>
+            )}
+          </>
         )}
-        <div className="mt-2 rounded border border-line bg-card p-2">
-          <div className="flex flex-wrap gap-x-3 gap-y-1">
-            <label className="flex items-center gap-1.5 text-[11px]"><input type="checkbox" checked={newNearbyOrigin} onChange={(event) => setNewNearbyOrigin(event.target.checked)} className="accent-magenta" />Nearby origin</label>
-            <label className="flex items-center gap-1.5 text-[11px]"><input type="checkbox" checked={newNearbyDestination} onChange={(event) => setNewNearbyDestination(event.target.checked)} className="accent-magenta" />Nearby destination</label>
-            <label className="ml-auto flex items-center gap-1 text-[11px]">Radius<select value={newNearbyRadius} onChange={(event) => setNewNearbyRadius(Number(event.target.value))} className="rounded border border-line bg-paper px-1 py-0.5 font-data text-[11px]"><option value={25}>25 mi</option><option value={50}>50 mi</option><option value={100}>100 mi</option></select></label>
-          </div>
-        </div>
-        {newTripType === "roundtrip" && <p className="mt-1.5 rounded border border-magenta/40 bg-magenta/5 px-2 py-1 text-[10px] text-ink-soft">Whole-trip flexibility shifts both dates by the same number of days. Maximum ±3 days. Cash pricing follows selected reward cabins and skips cabin/date pairs without award availability.</p>}
-        {error && <p className="mt-1.5 text-[11px] text-magenta">{error}</p>}
-        <button type="submit" className="mt-2 w-full rounded bg-ink px-2 py-1.5 text-xs font-semibold text-paper hover:bg-magenta-deep hover:text-white">Save route</button>
-      </form>
+      </section>
 
-      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="routes-heading" className="text-xs font-semibold uppercase tracking-[0.15em] text-heading">Saved routes</h2>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={() => setShowSavedRoutes((value) => !value)} className="rounded border border-line bg-card px-2 py-1 text-[11px] font-semibold hover:border-magenta hover:text-magenta" aria-expanded={showSavedRoutes} aria-controls="saved-routes-list">{showSavedRoutes ? "Hide routes" : `Show routes (${routes.length})`}</button>
-          <button type="button" onClick={onResetDefaults} className="text-[15px] font-semibold text-magenta underline decoration-dotted hover:text-magenta-deep" title="Reload the preset routes (nothing gets auto-selected)">Restore defaults</button>
-        </div>
-      </div>
-      <p className="mb-2 text-[11px] text-ink-soft">Check up to {MAX_SELECTED} one-way routes. A selected round trip is searched by itself so its outbound and return legs stay paired.</p>
-      <div className="mb-2 grid grid-cols-3 gap-1 rounded border border-line bg-paper-deep p-1" role="group" aria-label="Filter saved routes by trip type">
-        {[
-          ["all", `All (${routes.length})`],
-          ["oneway", `One way (${oneWayCount})`],
-          ["roundtrip", `Round trip (${roundTripCount})`],
-        ].map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setRouteTypeFilter(id)}
-            aria-pressed={routeTypeFilter === id}
-            className={`rounded px-1.5 py-1 text-[10px] font-semibold ${routeTypeFilter === id ? "bg-ink text-paper" : "bg-card text-ink-soft hover:text-ink"}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      {roundTripSelected && <p className="mb-2 rounded border border-magenta bg-magenta/5 px-2 py-1 text-[10px] text-magenta">Round-trip selection is exclusive. Selecting a one-way route will switch back to the normal multi-route workflow.</p>}
-      {showSavedRoutes ? (
-        <ul id="saved-routes-list" className="flex max-h-[48vh] flex-col gap-1.5 overflow-y-auto pr-1 lg:max-h-[50vh]">
-          {visibleRoutes.map((route) => (
-            <RouteStrip key={route.id} route={route} selected={selectedIds.includes(route.id)} atLimit={atLimit} onToggle={() => onToggleSelect(route.id)} onRouteChange={(patch) => onUpdateRoute(route.id, patch)} onNearbyChange={(patch) => onUpdateNearby(route.id, patch)} onReverse={() => onReverse(route.id)} onDelete={() => onDelete(route.id)} />
-          ))}
-          {visibleRoutes.length === 0 && <li className="rounded border border-dashed border-line p-3 text-xs text-ink-soft">No saved routes match this trip-type filter.</li>}
-        </ul>
-      ) : (
-        <p id="saved-routes-list" className="rounded border border-dashed border-line bg-paper-deep px-2 py-2 text-[11px] text-ink-soft">{routes.length} saved route{routes.length === 1 ? "" : "s"} hidden · {selectedIds.length} selected for search.</p>
-      )}
-    </section>
+      <ComparePanel queue={queue} notice={queueNotice} loading={loading} onRemove={onRemoveFromCompare} onRun={onRunComparison} onClear={onClearComparison} onUndo={onUndoQueue} onDismiss={onDismissQueueNotice} />
+    </div>
   );
 }

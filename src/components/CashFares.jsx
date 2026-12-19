@@ -4,6 +4,7 @@ import { searchCashFares, cashSearchDates, formatDuration, connectionLayoverDeta
 import { BASE_CURRENCY, formatMoney } from "../api/currency.js";
 import { roundTripDatePairs, searchRoundTripCashFares } from "../api/roundTrip.js";
 import BookingOptions from "./BookingOptions.jsx";
+import { formatTripLabel, validateTrip } from "../api/searchFlow.js";
 
 // ── CashFares (v9) ──────────────────────────────────────────────────
 // • Route/date pre-fill from the reward tab's first selected route
@@ -197,7 +198,7 @@ function RoundTripCashRow({ f, proxyBase }) {
   );
 }
 
-export default function CashFares({ proxyBase, prefill, autoResults, cashSearchSuspended = false, renewalDate = null }) {
+export default function CashFares({ proxyBase, requestSignal, prefill, autoResults, cashSearchSuspended = false, renewalDate = null, demoMode = false }) {
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
   const [date, setDate] = useState("");
@@ -209,12 +210,14 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
   const [rows, setRows] = useState([]);
   const [cf, setCf] = useState(CASH_FILTERS);
   const [searchedAt, setSearchedAt] = useState(null);
+  const [resultRoute, setResultRoute] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [searched, setSearched] = useState(false);
-  const [history, setHistory] = useState(loadCashHistory);
+  const [history, setHistory] = useState(() => demoMode ? [] : loadCashHistory());
   const lastAutoId = useRef(null);
+  const cashRequest = useRef(null);
 
   // Selecting a route on the reward tab pre-fills the fields here.
   // No search runs — that stays behind the "Get cash fares" button.
@@ -242,6 +245,7 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
   useEffect(() => {
     if (!autoResults?.id || lastAutoId.current === autoResults.id) return;
     lastAutoId.current = autoResults.id;
+    cashRequest.current?.abort();
     const liveRows = (autoResults.rows || []).filter((row) => row.source === "live");
     const availableCabins = [...new Set(liveRows.map((row) => row.cabin).filter(Boolean))];
     const validCabins = new Set(CABINS.map((cabin) => cabin.id));
@@ -264,6 +268,7 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
     setTripType(nextTripType);
     setDateFlex(savedFlex);
     setRows(liveRows);
+    setResultRoute({ origin: savedOrigin, destination: savedDestination, date: savedDate, returnDate: savedReturnDate, tripType: nextTripType, flex: savedFlex });
     setCabins(selectedCabins);
     setSearchedCabins(availableCabins);
     setCf(CASH_FILTERS);
@@ -291,7 +296,7 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
     }
   }, [autoResults]);
 
-  useEffect(() => saveCashHistory(history), [history]);
+  useEffect(() => { if (!demoMode) saveCashHistory(history); }, [history, demoMode]);
 
   const toggleCabin = (id) => {
     const wasSelected = cabins.includes(id);
@@ -315,6 +320,9 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
   function loadCashSearch(id) {
     const e = history.find((h) => h.id === id);
     if (!e) return;
+    cashRequest.current?.abort();
+    setLoading(false);
+    setResultRoute(e);
     setOrigin(e.origin); setDestination(e.destination); setDate(e.date); setReturnDate(e.returnDate || "");
     setTripType(e.tripType === "roundtrip" ? "roundtrip" : "oneway"); setDateFlex(e.tripType === "roundtrip" ? Math.min(3, e.flex || 0) : (e.flex || 0));
     setCabins(e.cabins?.length ? e.cabins : ["economy"]); setSearchedCabins(e.cabins || []); setRows(e.rows); setCf(CASH_FILTERS);
@@ -331,23 +339,30 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
   const activeCabinRows = filterCashRowsByCabins(rows, cabins);
   const hiddenCabinRows = rows.length - activeCabinRows.length;
   const shown = applyCashFilters(activeCabinRows, cf);
-  const visibleShown = tripType === "roundtrip" ? shown.slice(0, 20) : shown;
+  const resultRoundTrip = resultRoute?.tripType === "roundtrip";
+  const previousFareSearch = Boolean(resultRoute && (
+    resultRoute.origin !== normalizeAirportInput(origin) || resultRoute.destination !== normalizeAirportInput(destination) ||
+    resultRoute.date !== date || resultRoute.tripType !== tripType || Number(resultRoute.flex || 0) !== dateFlex ||
+    (resultRoundTrip && (resultRoute.returnDate || "") !== returnDate)
+  ));
+  const visibleShown = resultRoundTrip ? shown.slice(0, 20) : shown;
   const lookupDates = tripType === "roundtrip" ? roundTripDatePairs(date, returnDate, dateFlex) : cashSearchDates(date, dateFlex);
   const lookupCount = lookupDates.length * cabins.length;
 
   async function run() {
+    if (demoMode) return;
     if (cashSearchSuspended) { setError(`Cash Fare search is suspended because the SerpApi monthly limit has been reached${renewalDate ? `; service renews ${renewalDate}` : " until the following month"}.`); return; }
+    if (requestSignal?.aborted) return;
     const o = normalizeAirportInput(origin);
     const d = normalizeAirportInput(destination);
-    if (!o || !d) { setError("Enter or pick a 3-letter airport code for both cities (e.g. ONT)."); return; }
-    if (o === d) { setError("Origin and destination must differ."); return; }
-    if (!date) { setError("Pick a departure date."); return; }
-    if (tripType === "roundtrip") {
-      if (!returnDate) { setError("Pick a return date."); return; }
-      if (Date.parse(`${returnDate}T00:00:00Z`) <= Date.parse(`${date}T00:00:00Z`)) { setError("Return date must be after the departure date."); return; }
-      if (![0, 1, 3].includes(Number(dateFlex))) { setError("Round-trip flexibility is limited to exact dates, ±1 day, or ±3 days."); return; }
-    }
-    if (cabins.length === 0) { setError("Select at least one cabin."); return; }
+    const trip = { origin: o, destination: d, date, returnDate: tripType === "roundtrip" ? returnDate : "", tripType, flex: dateFlex };
+    const issue = validateTrip(trip).errors[0]?.message || (!cabins.length ? "Select at least one cabin." : "");
+    if (issue) { setError(issue); return; }
+    if (tripType === "roundtrip" && ![0, 1, 3].includes(Number(dateFlex))) { setError("Round-trip flexibility is limited to exact dates, ±1 day, or ±3 days."); return; }
+    cashRequest.current?.abort();
+    const controller = new AbortController();
+    cashRequest.current = controller;
+    const signal = requestSignal ? AbortSignal.any([controller.signal, requestSignal]) : controller.signal;
     setError("");
     setNotice("");
     setLoading(true);
@@ -355,9 +370,10 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
     try {
       const data = tripType === "roundtrip"
         ? (await Promise.all(cabins.map((cabin) =>
-            searchRoundTripCashFares({ proxyBase, origin: o, destination: d, departDate: date, returnDate, flex: dateFlex, cabin, adults: 1 })
+            searchRoundTripCashFares({ proxyBase, origin: o, destination: d, departDate: date, returnDate, flex: dateFlex, cabin, adults: 1, signal })
           ))).flat().sort((a, b) => a.price - b.price || String(a.searchDate).localeCompare(String(b.searchDate)))
-        : await searchCashFares({ proxyBase, origin: o, destination: d, date, flex: dateFlex, cabins });
+        : await searchCashFares({ proxyBase, origin: o, destination: d, date, flex: dateFlex, cabins, signal });
+      if (signal.aborted) return;
       const ts = Date.now();
       if (!data.length) {
         setError("No live cash fares were returned. Confirm SERPAPI_KEY is configured, then retry.");
@@ -365,6 +381,7 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
         return;
       }
       setRows(data);
+      setResultRoute(trip);
       setSearchedCabins([...cabins]);
       setCf(CASH_FILTERS);
       setSearchedAt(ts);
@@ -377,15 +394,25 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
         ].slice(0, CASH_HISTORY_MAX)
       );
     } catch (e) {
-      setError(e.message || "Cash fare search failed.");
-      if (rows.length > 0) setNotice("The new cash-fare search failed. Your previous results remain available until Clear fares is clicked.");
+      if (!signal.aborted) {
+        setError(e.message || "Cash fare search failed.");
+        if (rows.length > 0) setNotice("The new cash-fare search failed. Your previous results remain available until Clear fares is clicked.");
+      }
     } finally {
-      setLoading(false);
+      if (cashRequest.current === controller) {
+        cashRequest.current = null;
+        if (!signal.aborted) setLoading(false);
+      }
     }
   }
 
   return (
     <section aria-label="Cash fares">
+      {demoMode && (
+        <div role="status" className="mb-3 rounded border-2 border-warn bg-warn/10 px-3 py-2 text-sm font-semibold text-warn">
+          Demo uses bundled award and sample cash benchmarks. Switch to Live to search current cash fares.
+        </div>
+      )}
       {cashSearchSuspended && (
         <div className="mb-3 rounded border-2 border-red-950 bg-red-800 px-3 py-2.5 text-sm font-bold text-white">
           Cash Fare search suspended until the following month{renewalDate ? ` — SerpApi renews ${renewalDate}` : ""}. Existing saved cash-fare results remain viewable.
@@ -405,7 +432,7 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
                   setDateFlex((value) => Math.min(3, Number(value || 0)));
                   setCabins((value) => (value.length ? value : ["economy"]));
                 }
-                setRows([]); setSearched(false); setError(""); setNotice("");
+                setError(""); setNotice("");
               }}
               aria-pressed={tripType === id}
               className={`rounded border px-3 py-1.5 text-xs font-semibold ${tripType === id ? "border-ink bg-ink text-paper" : "border-line bg-card text-ink-soft"}`}
@@ -486,7 +513,7 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
           </div>
         </fieldset>
 
-        {history.length > 0 && (
+        {history.length > 0 && !demoMode && (
           <label className="flex flex-col gap-1">
             <span className={FIELD_LABEL}>Saved searches</span>
             <select
@@ -507,15 +534,15 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
         <button
           type="button"
           onClick={run}
-          disabled={loading || cashSearchSuspended}
-          title={cashSearchSuspended ? "Cash Fare search suspended until the SerpApi monthly allowance renews" : undefined}
+          disabled={loading || cashSearchSuspended || demoMode}
+          title={demoMode ? "Demo uses sample fares" : cashSearchSuspended ? "Cash Fare search suspended until the SerpApi monthly allowance renews" : undefined}
           className="ml-auto rounded bg-magenta px-4 py-2 text-sm font-semibold text-white hover:bg-magenta-deep disabled:cursor-not-allowed disabled:opacity-40"
         >
-          {cashSearchSuspended ? "Cash Fare search suspended" : loading ? "Fetching fares…" : `${tripType === "roundtrip" ? "Get round-trip fares" : "Get cash fares"}${lookupCount > 1 ? ` (${lookupCount} lookups)` : ""}`}
+          {demoMode ? "Cash Fares off in Demo" : cashSearchSuspended ? "Cash Fare search suspended" : loading ? "Fetching fares…" : `${tripType === "roundtrip" ? "Get round-trip fares" : "Get cash fares"}${lookupCount > 1 ? ` (${lookupCount} lookups)` : ""}`}
         </button>
         <button
           type="button"
-          onClick={() => { setRows([]); setSearchedCabins([]); setSearched(false); setError(""); setNotice(""); setSearchedAt(null); setCf(CASH_FILTERS); }}
+          onClick={() => { cashRequest.current?.abort(); setLoading(false); setRows([]); setResultRoute(null); setSearchedCabins([]); setSearched(false); setError(""); setNotice(""); setSearchedAt(null); setCf(CASH_FILTERS); }}
           disabled={!searched && rows.length === 0}
           className="rounded border border-ink bg-ink px-3 py-2 text-sm font-semibold text-paper hover:bg-magenta-deep hover:text-white disabled:opacity-40"
         >
@@ -672,11 +699,12 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
       {!loading && searched && rows.length > 0 && (
         <div>
           <p aria-live="polite" className="mb-2 text-xs text-ink-soft">
-            <span className="font-data font-semibold text-deal">● LIVE {tripType === "roundtrip" ? "round-trip " : ""}cash fares only</span> · showing{" "}
+            <span className="font-data font-semibold text-deal">{previousFareSearch ? "Previous live cash fares" : "Live cash fares"}</span>
+            {resultRoute && <> · {formatTripLabel(resultRoute)}</>} · showing{" "}
             <span className="font-data font-semibold text-ink">{visibleShown.length}</span> of{" "}
             <span className="font-data">{activeCabinRows.length}</span> selected-cabin option{activeCabinRows.length === 1 ? "" : "s"} ·
             cheapest first
-            {tripType === "roundtrip" && shown.length > 20 && <span className="font-data text-[10px]"> · first 20 of {shown.length} matching round-trip options shown</span>}
+            {resultRoundTrip && shown.length > 20 && <span className="font-data text-[10px]"> · first 20 of {shown.length} matching round-trip options shown</span>}
             {hiddenCabinRows > 0 && <span className="font-data text-[10px]"> · {hiddenCabinRows} stored fare{hiddenCabinRows === 1 ? "" : "s"} hidden by cabin selection</span>}
             {searchedAt && (
               <span className="font-data text-[10px]">
@@ -690,7 +718,7 @@ export default function CashFares({ proxyBase, prefill, autoResults, cashSearchS
           {visibleShown.length > 0 ? (
             <ul className="flex flex-col gap-2">
               {visibleShown.map((f) => (
-                tripType === "roundtrip" ? <RoundTripCashRow key={f.id} f={f} proxyBase={proxyBase} /> : <CashRow key={f.id} f={f} proxyBase={proxyBase} />
+                resultRoundTrip ? <RoundTripCashRow key={f.id} f={f} proxyBase={proxyBase} /> : <CashRow key={f.id} f={f} proxyBase={proxyBase} />
               ))}
             </ul>
           ) : (

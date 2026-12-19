@@ -182,7 +182,7 @@ await test("UI source retains explicit constraints and separate-reservation disc
   const cashUi = fs.readFileSync("src/components/CashFares.jsx", "utf8");
   const resultsUi = fs.readFileSync("src/components/RoundTripResults.jsx", "utf8");
   const appUi = fs.readFileSync("src/App.jsx", "utf8");
-  assert.match(routeUi, /Maximum flexibility is ±3 days/);
+  assert.match(fs.readFileSync("src/components/SearchForm.jsx", "utf8"), /Maximum flexibility is ±3 days/);
   assert.match(cashUi, /multiple cabins allowed/);
   assert.match(resultsUi, /Two separate one-way awards/);
   assert.match(resultsUi, /Derived \/ blended across both point currencies/);

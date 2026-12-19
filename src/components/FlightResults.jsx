@@ -286,7 +286,7 @@ export default function FlightResults({ results, total, loading, error, searched
     return (
       <div className="rounded border border-dashed border-line p-6 text-center">
         <p className="font-data text-sm text-ink-soft">
-          Check up to 5 routes on the left, set dates and passengers, then press Search.
+          Enter a trip above, then press Search award flights.
         </p>
       </div>
     );

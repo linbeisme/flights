@@ -106,7 +106,7 @@ console.log("✓ round-trip SerpApi consumption is capped at 3 provider requests
 
 const app = fs.readFileSync("src/App.jsx", "utf8");
 const flightApi = fs.readFileSync("src/api/flightApi.js", "utf8");
-const routeManager = fs.readFileSync("src/components/RouteManager.jsx", "utf8");
+const routeManager = fs.readFileSync("src/components/SearchForm.jsx", "utf8"); // v11.5: this copy now lives in the search form
 const worker = fs.readFileSync("worker/index.js", "utf8");
 assert.match(app, /cabins: filters\.cabins/);
 assert.match(app, /returnCabins\.has\(cabin\)/);
