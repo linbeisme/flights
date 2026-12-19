@@ -86,7 +86,7 @@ function NumPair({ label, unit, minVal, maxVal, onMin, onMax }) {
   );
 }
 
-export default function FilterSidebar({ filters, onChange }) {
+export default function FilterSidebar({ filters, onChange, hideCabin = false, layout = "stack" }) {
   const set = (patch) => onChange({ ...filters, ...patch });
   const toggleIn = (key, id) => {
     const list = filters[key];
@@ -94,8 +94,8 @@ export default function FilterSidebar({ filters, onChange }) {
   };
 
   return (
-    <section aria-labelledby="filters-heading" className="flex flex-col gap-3">
-      <div className="flex items-baseline justify-between">
+    <section aria-labelledby="filters-heading" className={layout === "grid" ? "grid grid-cols-1 gap-x-6 gap-y-3 md:grid-cols-2 xl:grid-cols-3" : "flex flex-col gap-3"}>
+      <div className="flex items-baseline justify-between md:col-span-full">
         <h2 id="filters-heading" className="text-xs font-semibold uppercase tracking-[0.15em] text-heading">
           Filters
         </h2>
@@ -147,6 +147,7 @@ export default function FilterSidebar({ filters, onChange }) {
         </div>
       </Fieldset>
 
+      {!hideCabin && (
       <Fieldset legend="Cabin">
         <div className="flex flex-col gap-1">
           {CABINS.map((c) => (
@@ -162,6 +163,7 @@ export default function FilterSidebar({ filters, onChange }) {
           ))}
         </div>
       </Fieldset>
+      )}
 
       <Fieldset legend="Time windows">
         <TimeWindow

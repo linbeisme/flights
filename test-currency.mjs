@@ -1,3 +1,4 @@
+const FROZEN_NOW = new Date("2026-08-01T12:00:00Z"); // frozen test clock: keeps 30-day FX expiry deterministic
 import assert from "node:assert/strict";
 import {
   BASE_CURRENCY,
@@ -62,7 +63,7 @@ test("FX: non-USD fee is blocked without manual rate", () => {
 });
 
 test("FX: manual rate converts into USD", () => {
-  const out = convertToUsd(810, "GBP", { GBP: { rate: 1.29, asOf: "2026-07-24" } });
+  const out = convertToUsd(810, "GBP", { GBP: { rate: 1.29, asOf: "2026-07-24" } }, FROZEN_NOW);
   assert.equal(out.usd, 1044.9);
   assert.equal(out.rate, 1.29);
   assert.equal(out.asOf, "2026-07-24");
@@ -83,7 +84,7 @@ test("Reward result: CPP and economic cost remain unavailable until FX is entere
   assert.equal(blocked.cpp, null);
   assert.equal(blocked.economicCost, null);
 
-  const converted = enrichResult(raw, cppLibrary, { GBP: { rate: 1.29, asOf: "2026-07-24" } });
+  const converted = enrichResult(raw, cppLibrary, { GBP: { rate: 1.29, asOf: "2026-07-24" } }, FROZEN_NOW);
   assert.equal(converted.taxesUsd, 1044.9);
   assert.ok(converted.cpp > 0);
   assert.ok(converted.economicCost > 0);
@@ -118,14 +119,14 @@ test("Cash provenance: same-airline benchmark outranks route-wide benchmark", ()
 
 test("Recommendations: required and avoided connections are enforced", () => {
   const rows = DEMO_RESULTS.filter((r) => r.origin === "LAX" && r.destination === "FCO");
-  const result = scoreResults(rows, { ...DEFAULT_RECOMMENDATION_PREFS, requiredAirports: "IST", preferredAirports: "", avoidAirports: "MUC" }, cppLibrary, { EUR: { rate: 1.1, asOf: "2026-07-24" } });
+  const result = scoreResults(rows, { ...DEFAULT_RECOMMENDATION_PREFS, requiredAirports: "IST", preferredAirports: "", avoidAirports: "MUC" }, cppLibrary, { EUR: { rate: 1.1, asOf: "2026-07-24" } }, FROZEN_NOW);
   assert.equal(result.eligibleCount, 1);
   assert.equal(result.scored[0].id, "FCO-TK-1");
 });
 
 test("Recommendations: up to twenty non-featured alternatives are returned", () => {
   const rows = DEMO_RESULTS.filter((r) => r.origin === "LAX" && r.destination === "LHR");
-  const result = buildRecommendations(rows, DEFAULT_RECOMMENDATION_PREFS, cppLibrary, { GBP: { rate: 1.29, asOf: "2026-07-24" } });
+  const result = buildRecommendations(rows, DEFAULT_RECOMMENDATION_PREFS, cppLibrary, { GBP: { rate: 1.29, asOf: "2026-07-24" } }, FROZEN_NOW);
   const featured = new Set(result.cards.map(([, r]) => r.id));
   assert.ok(result.other.length <= 20);
   assert.ok(result.other.every((r) => !featured.has(r.id)));
@@ -139,3 +140,16 @@ test("Demo coverage: foreign currencies, carriers, seats, and timestamps are pre
 });
 
 console.log("\nAll 12 currency, provenance, and expanded recommendation test groups passed.");
+
+// Production expiry guard: default clock must still be the real clock, so a stale rate stays expired.
+test("FX: production default clock still expires stale rates (no frozen clock leaked)", () => {
+  const stale = convertToUsd(100, "GBP", { GBP: { rate: 1.25, asOf: "2020-01-01" } });
+  assert.equal(stale.status, "expired-rate");
+  const today = new Date().toISOString().slice(0, 10);
+  const fresh = convertToUsd(100, "GBP", { GBP: { rate: 1.25, asOf: today } });
+  assert.equal(fresh.usd, 125);
+  const edge30 = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  assert.equal(convertToUsd(100, "GBP", { GBP: { rate: 1.25, asOf: edge30 } }).status, "converted-manual");
+  const edge31 = new Date(Date.now() - 31 * 86400000).toISOString().slice(0, 10);
+  assert.equal(convertToUsd(100, "GBP", { GBP: { rate: 1.25, asOf: edge31 } }).status, "expired-rate");
+});

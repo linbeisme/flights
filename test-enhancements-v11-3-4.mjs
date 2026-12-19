@@ -24,7 +24,7 @@ assert.match(cash, /Stored search results remain available until Clear fares is 
 assert.match(cash, /No new fares were returned\. Your previous cash-fare results remain available/);
 assert.match(cash, /The new cash-fare search failed\. Your previous results remain available/);
 assert.doesNotMatch(cash, /Cabin selection changed\. Previous cash-fare results were cleared/);
-assert.match(cash, /setRows\(\[\]\); setSearchedCabins\(\[\]\); setSearched\(false\)/);
+assert.match(cash, /setRows\(\[\]\); setResultRoute\(null\); setSearchedCabins\(\[\]\); setSearched\(false\)/);
 
 const cabinRows = [
   { id: "Y", cabin: "economy" },

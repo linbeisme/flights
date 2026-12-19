@@ -21,6 +21,10 @@ assert(DEMO_RESULTS.some((r) => r.origin === "LAX" && ["LHR", "CDG", "FCO"].incl
 assert(DEMO_RESULTS.some((r) => r.origin === "TPE" && ["NRT", "ICN", "BKK", "SIN"].includes(r.destination)));
 assert(DEMO_RESULTS.every((r) => r.demo === true && r.cashSource === "demo" && r.cashMatchType === "demo-illustrative"));
 assert.equal(getDemoResultsForRoutes([{ origin: "LAX", destination: "LHR" }]).length, 4);
+assert.equal(getDemoResultsForRoutes([{ origin: "TPE", destination: "ICN", date: "2027-03-18" }]).length, 0);
+const flexibleDemo = getDemoResultsForRoutes([{ origin: "TPE", destination: "ICN", date: "2026-11-08", flex: 1 }]);
+assert.equal(flexibleDemo.length, 2);
+assert.ok(flexibleDemo.every((row) => row.date === "2026-11-07"));
 
 assert.equal(Object.keys(cppLibrary.map).length, 9);
 assert.equal(cppLibrary.map.united.cpp, 1.3);

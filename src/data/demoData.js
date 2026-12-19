@@ -49,6 +49,8 @@ export const DEMO_RESULTS = [
 ];
 
 export function getDemoResultsForRoutes(routes) {
-  const keys = new Set(routes.map((r) => `${r.origin}-${r.destination}`));
-  return DEMO_RESULTS.filter((r) => keys.has(`${r.origin}-${r.destination}`)).map((r) => ({ ...r }));
+  return DEMO_RESULTS.filter((row) => routes.some((route) =>
+    row.origin === route.origin && row.destination === route.destination &&
+    (!route.date || Math.abs(Date.parse(row.date) - Date.parse(route.date)) <= Number(route.flex || 0) * 86400000)
+  )).map((row) => ({ ...row }));
 }

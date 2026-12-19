@@ -22,7 +22,7 @@ assert.match(roundTrip, /Programs, cabin, stops, time windows, layover duration,
 
 assert.match(cash, /grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-8/);
 assert.match(cash, /md:grid-cols-\[minmax\(0,1fr\)_minmax\(230px,auto\)\]/);
-assert.match(cash, /visibleShown = tripType === "roundtrip" \? shown\.slice\(0, 20\)/);
+assert.match(cash, /visibleShown = resultRoundTrip \? shown\.slice\(0, 20\)/);
 assert.match(roundTrip, /rows\.slice\(0, 20\)/);
 
 assert.match(worker, /operating_airline \|\| segment\.operated_by/);
@@ -34,7 +34,8 @@ assert.match(routes, /routeTypeFilter/);
 assert.match(routes, /One way \(\$\{oneWayCount\}\)/);
 assert.match(routes, /Round trip \(\$\{roundTripCount\}\)/);
 assert.match(app, /useState\(loadStartupRoutes\)/);
-assert.match(app, /setRoutes\(\(rs\) => \[route, \.\.\.rs\]\)/);
+assert.match(app, /setFavorites\(\(rs\) => \[route, \.\.\.rs\]\)/);
+assert.match(app, /const setFavorites = isDemo \? setDemoRoutes : setRoutes/);
 
 assert.match(recEngine, /slice\(0, 20\)/);
 const sampleRows = Array.from({ length: 30 }, (_, index) => ({
